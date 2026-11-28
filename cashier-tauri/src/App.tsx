@@ -2829,6 +2829,8 @@ function SupervisorStockCountView({
 }) {
   const [pin, setPin] = useState("");
   const [query, setQuery] = useState("");
+  const [reviewedOnly, setReviewedOnly] = useState(false);
+  const [page, setPage] = useState(0);
   const [counts, setCounts] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -2838,17 +2840,27 @@ function SupervisorStockCountView({
     return products.filter((product) => !term || [product.name, product.sku, product.barcode, ...(product.barcodes || [])]
       .filter(Boolean).some((value) => normalize(String(value)).includes(term)));
   }, [products, query]);
+  const productsById = useMemo(() => new Map(products.map((product) => [product.id, product])), [products]);
   const countRows = Object.entries(counts).flatMap(([productId, raw]) => {
-    const product = products.find((entry) => entry.id === productId);
+    const product = productsById.get(productId);
     const countedQty = Number(raw);
-    if (!product || !Number.isInteger(countedQty) || countedQty < 0) return [];
+    if (!product || raw === "" || !Number.isSafeInteger(countedQty) || countedQty < 0) return [];
     return [{ productId, productName: product.name, previousQty: productStock(product), countedQty }];
   });
   const changes = countRows.filter((row) => row.previousQty !== row.countedQty);
+  const results = reviewedOnly ? filteredProducts.filter((product) => Boolean(counts[product.id])) : filteredProducts;
+  const pageSize = 32;
+  const currentPage = Math.min(page, Math.max(0, Math.ceil(results.length / pageSize) - 1));
+  const visibleProducts = results.slice(currentPage * pageSize, (currentPage + 1) * pageSize);
 
   function setPhysicalCount(productId: string, value: string | number) {
     const normalized = String(value).replace(/\D/g, "");
-    setCounts((current) => ({ ...current, [productId]: normalized }));
+    setCounts((current) => {
+      if (normalized !== "") return { ...current, [productId]: normalized };
+      const next = { ...current };
+      delete next[productId];
+      return next;
+    });
   }
 
   function adjustPhysicalCount(product: Product, amount: number) {
@@ -2857,7 +2869,7 @@ function SupervisorStockCountView({
   }
 
   async function verify(method: "fingerprint" | "pin", _legacyPurpose?: "open" | "approve") {
-    if (busy) return;
+    if (busy || !countRows.length) return;
     if (method === "pin" && !/^\d{4}$/.test(pin)) {
       setMessage("Enter the four-digit supervisor PIN.");
       return;
@@ -2911,9 +2923,19 @@ function SupervisorStockCountView({
       <div className={changes.length ? "has-changes" : ""}><span>Adjustments</span><b>{changes.length}</b></div>
       <small>Enter physical quantities, then confirm the completed count with PIN or fingerprint</small>
     </div>
-    <div className="stock-count-search"><Search size={18} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search product, SKU, or barcode" autoFocus /></div>
-    <div className="stock-count-list" aria-live="polite">
-      {filteredProducts.map((product) => {
+    <div className="stock-count-search"><Search size={18} /><input value={query} onChange={(event) => { setQuery(event.target.value); setPage(0); }} placeholder="Search product, SKU, or barcode" autoFocus /></div>
+    <div className="stock-count-page-controls">
+      <label><input type="checkbox" checked={reviewedOnly} onChange={(event) => { setReviewedOnly(event.target.checked); setPage(0); }} /> Counted only</label>
+      <div aria-label="Stock count pages">
+        <button type="button" className="stock-count-secondary" disabled={currentPage === 0}
+          onClick={() => setPage(currentPage - 1)}>Previous</button>
+        <span>{results.length ? `${currentPage * pageSize + 1}–${Math.min(results.length, (currentPage + 1) * pageSize)} of ${results.length}` : "0 products"}</span>
+        <button type="button" className="stock-count-secondary" disabled={(currentPage + 1) * pageSize >= results.length}
+          onClick={() => setPage(currentPage + 1)}>Next</button>
+      </div>
+    </div>
+    <div className="stock-count-list">
+      {visibleProducts.map((product) => {
         const hasCount = Object.prototype.hasOwnProperty.call(counts, product.id);
         const systemQty = productStock(product);
         return <article className={"stock-count-row" + (hasCount ? " is-reviewed" : "")} key={product.id}>
@@ -2921,7 +2943,7 @@ function SupervisorStockCountView({
           <div className="stock-count-input"><label htmlFor={`count-${product.id}`}>Physical</label><div><button type="button" onClick={() => adjustPhysicalCount(product, -1)} aria-label={`Decrease ${product.name}`}><Minus size={15} /></button><input id={`count-${product.id}`} inputMode="numeric" value={counts[product.id] ?? ""} onChange={(event) => setPhysicalCount(product.id, event.target.value)} placeholder={String(systemQty)} aria-label={`Physical count for ${product.name}`} /><button type="button" onClick={() => adjustPhysicalCount(product, 1)} aria-label={`Increase ${product.name}`}><Plus size={15} /></button></div></div>
         </article>;
       })}
-      {filteredProducts.length === 0 && <div className="stock-count-empty">No matching product.</div>}
+      {results.length === 0 && <div className="stock-count-empty">No matching products.</div>}
     </div>
     <footer className="stock-count-approval">
       <div className="stock-count-pin-row"><input className="stock-count-pin" type="password" inputMode="numeric" autoComplete="off" maxLength={4} value={pin} onChange={(event) => setPin(event.target.value.replace(/\D/g, "").slice(0, 4))} onKeyDown={(event) => { if (event.key === "Enter") void verify("pin"); }} placeholder="Approval PIN" aria-label="Supervisor approval PIN" /><button className="stock-count-secondary" disabled={busy || countRows.length === 0 || !/^\d{4}$/.test(pin)} onClick={() => void verify("pin")}><Check size={18} />Confirm count</button></div>

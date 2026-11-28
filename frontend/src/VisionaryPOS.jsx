@@ -3219,16 +3219,80 @@ function updateStockCountSessionItem(session, productId, countedQty, countedBy) 
     updatedAt: ts,
   };
 }
-function salesSinceStockCount(data, session, productId) {
+function salesSinceStockCount(data, session) {
   const since = Number(session?.snapshotAt || session?.startedAt || 0);
-  return (data?.stockMovements || [])
-    .filter((m) => m.branchId === session?.branchId && m.productId === productId && Number(m.ts || 0) > since && Number(m.qty || 0) < 0 && /sale|invoice/i.test(String(m.reason || "")))
-    .reduce((sum, m) => sum + Math.abs(Number(m.qty) || 0), 0);
+  const sold = new Map();
+  for (const movement of data.stockMovements || []) {
+    const qty = Number(movement.qty || 0);
+    if (movement.branchId !== session.branchId || !(Number(movement.ts || 0) > since)
+        || !(qty < 0) || !/sale|invoice/i.test(String(movement.reason || ""))) continue;
+    sold.set(movement.productId, (sold.get(movement.productId) || 0) - qty);
+  }
+  return sold;
 }
-function stockCountRows(data, session) {
+
+function useCountStockLookup(data, branchId) {
+  return useMemo(() => {
+    const quantities = new Map();
+    for (const movement of data.stockMovements || []) {
+      if (movement.branchId !== branchId) continue;
+      const ledger = quantities.get(movement.productId) || { delta: 0, opening: null };
+      const opening = Number(movement.stockBaseQty);
+      if (ledger.opening === null && Number.isFinite(opening) && opening >= 0) ledger.opening = opening;
+      ledger.delta += Number(movement.qty) || 0;
+      quantities.set(movement.productId, ledger);
+    }
+    const groups = new Map();
+    for (const product of data.products || []) {
+      const key = productDedupeKey(product);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(product);
+    }
+    const quantityForId = (id) => {
+      const ledger = quantities.get(id);
+      return ledger ? (ledger.opening ?? 0) + ledger.delta : 0;
+    };
+    const byKey = new Map();
+    for (const [key, products] of groups) {
+      const hasLocalRow = products.some((product) => productBranchId(product) === branchId);
+      const eligible = hasLocalRow
+        ? products.filter((product) => !productBranchId(product) || productBranchId(product) === branchId)
+        : products;
+      byKey.set(key, eligible.reduce((sum, product) => sum + quantityForId(product.id), 0));
+    }
+    return (product) => byKey.get(productDedupeKey(product)) ?? quantityForId(product.id);
+  }, [data.products, data.stockMovements, branchId]);
+}
+
+const STOCK_COUNT_PAGE_SIZE = 40;
+
+function PhysicalCountInput({ value, disabled, productName, inputRef, onSave }) {
+  const [draft, setDraft] = useState(null);
+  return <input ref={inputRef} className="input" disabled={disabled}
+    style={{ width: 110, height: 40, fontFamily: "var(--font-mono)" }}
+    inputMode="numeric" placeholder="Count" aria-label={`Physical count for ${productName}`}
+    value={draft ?? value ?? ""}
+    onChange={(event) => setDraft(event.target.value.replace(/\D/g, ""))}
+    onBlur={() => { if (draft !== null && !disabled) onSave(draft); setDraft(null); }}
+    onKeyDown={(event) => {
+      if (event.key === "Enter") event.currentTarget.blur();
+    }} />;
+}
+
+function StockCountPager({ total, page, onPage }) {
+  if (total <= STOCK_COUNT_PAGE_SIZE) return null;
+  return <div className="cfilter" aria-label="Stock count pages">
+    <button type="button" className="btn xs btn-ghost" disabled={page === 0} onClick={() => onPage(page - 1)}>Previous</button>
+    <span>{page * STOCK_COUNT_PAGE_SIZE + 1}–{Math.min(total, (page + 1) * STOCK_COUNT_PAGE_SIZE)} of {total}</span>
+    <button type="button" className="btn xs btn-ghost" disabled={(page + 1) * STOCK_COUNT_PAGE_SIZE >= total} onClick={() => onPage(page + 1)}>Next</button>
+  </div>;
+}
+
+function stockCountRows(data, session, lookup) {
   if (!session) return [];
   const productsById = new Map((data?.products || []).map((p) => [p.id, p]));
   const externalLoanQtyByProduct = externalLoanOutstandingByProduct(data, session.branchId);
+  const salesByProduct = salesSinceStockCount(data, session);
   return (session.items || []).map((item) => {
     const product = productsById.get(item.productId);
     const expectedQty = Number(item.expectedQty) || 0;
@@ -3242,9 +3306,9 @@ function stockCountRows(data, session) {
       ? Math.max(0, Number(item.externalLoanQty))
       : externalLoanQty;
     const expectedAfterExternalLoans = Math.max(0, expectedQty - (externalLoanQty - externalLoanQtyAtStart));
-    const soldSince = salesSinceStockCount(data, session, item.productId);
+    const soldSince = salesByProduct.get(item.productId) || 0;
     const finalQty = countedQty === null ? null : Math.max(0, countedQty - soldSince);
-    const liveQty = product ? productOnHand(data, product, session.branchId) : onHand(data, item.productId, session.branchId);
+    const liveQty = product ? (lookup ? lookup(product) : productOnHand(data, product, session.branchId)) : 0;
     return {
       ...item,
       product,
@@ -13295,7 +13359,10 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow }) {
   const bname = data.branches.find((b) => b.id === bId)?.name || "branch";
   const session = activeStockCountSession(data, bId);
   const operator = stockCountOperator(data);
-  const rows = stockCountRows(data, session);
+  const liveStock = useCountStockLookup(data, bId);
+  const [countPage, setCountPage] = useState(0);
+  const rows = useMemo(() => stockCountRows(data, session, liveStock),
+    [session, liveStock, data.externalStockLoans, data.externalStockLoanReturns]);
   const externalLoanQtyByProduct = useMemo(
     () => externalLoanOutstandingByProduct(data, bId),
     [data.externalStockLoans, data.externalStockLoanReturns, bId]
@@ -13303,29 +13370,32 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow }) {
   const externalLoanUnits = [...externalLoanQtyByProduct.values()].reduce((sum, qty) => sum + qty, 0);
   const externalLoanProducts = externalLoanQtyByProduct.size;
   const progress = stockCountProgress(session);
-  const uniqueProducts = branchProductsUnique(data, bId);
-  const templateProducts = sortProductsAZ(uniqueProducts.filter((product) => productIsEnabled(product) || productOnHand(data, product, bId) > 0));
+  const uniqueProducts = useMemo(() => branchProductsUnique(data, bId), [data.products, bId]);
+  const templateProducts = sortProductsAZ(uniqueProducts.filter((product) => productIsEnabled(product) || liveStock(product) > 0));
   const templateTerm = templateSearch.trim().toLowerCase();
   const filteredTemplateProducts = templateProducts.filter((product) => !templateTerm || product.name.toLowerCase().includes(templateTerm));
   const selectedTemplateProducts = templateProducts.filter((product) => templateSelectedIds.includes(product.id));
   const templateRange = stockTemplateDateRange(templateDateFrom, templateDateTo);
   const allFilteredTemplateProductsSelected = filteredTemplateProducts.length > 0 && filteredTemplateProducts.every((product) => templateSelectedIds.includes(product.id));
   const salesDuringCount = session ? rows.reduce((sum, row) => sum + row.soldSince, 0) : 0;
+  const term = q.trim().toLowerCase();
+  const countBarcode = term ? findBarcodeCatalogEntry(data, term) : null;
   const visibleRows = rows.filter((row) => {
-    const term = q.trim().toLowerCase();
     const p = row.product;
-    const matches = !term || p.name.toLowerCase().includes(term) || p.sku.toLowerCase().includes(term) || productMatchesBarcode(p, term) || productMatchesCatalog(p, findBarcodeCatalogEntry(data, term));
+    const matches = !term || p.name.toLowerCase().includes(term) || p.sku.toLowerCase().includes(term) || productMatchesBarcode(p, term) || productMatchesCatalog(p, countBarcode);
     if (!matches) return false;
     if (filter === "uncounted") return row.countedQty === null;
     if (filter === "counted") return row.countedQty !== null;
     if (filter === "variance") return row.countedQty !== null && row.varianceQty !== 0;
     return true;
   }).sort((a, b) => a.product.name.localeCompare(b.product.name));
+  const page = Math.min(countPage, Math.max(0, Math.ceil(visibleRows.length / STOCK_COUNT_PAGE_SIZE) - 1));
+  const pageRows = visibleRows.slice(page * STOCK_COUNT_PAGE_SIZE, (page + 1) * STOCK_COUNT_PAGE_SIZE);
   const varianceRows = rows.filter((row) => row.countedQty !== null && row.varianceQty !== 0);
   const countedRows = rows.filter((row) => row.countedQty !== null);
   const totalProducts = uniqueProducts.length;
-  const totalUnits = uniqueProducts.reduce((s, p) => s + productOnHand(data, p, bId), 0);
-  const stockValue = uniqueProducts.reduce((s, p) => s + productOnHand(data, p, bId) * branchInventoryCostCents(data, p, bId), 0);
+  const totalUnits = uniqueProducts.reduce((s, p) => s + liveStock(p), 0);
+  const stockValue = uniqueProducts.reduce((s, p) => s + liveStock(p) * branchInventoryCostCents(data, p, bId), 0);
   const lossList = data.stockMovements.filter((m) => typeof m.reason === "string" && m.reason.startsWith("Loss/Damage") && m.branchId === bId).sort((a, b) => b.ts - a.ts);
   const purchaseLotTrace = useMemo(
     () => buildPurchaseLotTrace(data),
@@ -13347,12 +13417,12 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow }) {
     || productMatchesBarcode(p, correctionTerm)
     || productMatchesCatalog(p, findBarcodeCatalogEntry(data, correctionTerm)))).slice(0, 8);
   const correctionProduct = data.products.find((p) => p.id === cf.productId);
-  const correctionCurrentQty = correctionProduct ? productOnHand(data, correctionProduct, bId) : null;
+  const correctionCurrentQty = correctionProduct ? liveStock(correctionProduct) : null;
   const correctionQty = cf.correctedQty === "" ? null : parseInt(cf.correctedQty, 10);
   const correctionDelta = correctionQty === null || correctionCurrentQty === null ? null : correctionQty - correctionCurrentQty;
   const correctionItemDetails = correctionItems.map((item) => {
     const product = data.products.find((entry) => entry.id === item.productId);
-    const currentQty = product ? productOnHand(data, product, bId) : null;
+    const currentQty = product ? liveStock(product) : null;
     const correctedQty = item.correctedQty === "" ? null : parseInt(item.correctedQty, 10);
     return { ...item, product, currentQty, correctedQty, delta: correctedQty === null || currentQty === null ? null : correctedQty - currentQty };
   });
@@ -13360,7 +13430,10 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow }) {
   const correctionList = (data.stockMovements || []).filter((movement) => movement.branchId === bId
     && (movement.mode === "correction" || String(movement.reason || "").startsWith("Stock correction")))
     .sort((a, b) => Number(b.ts || 0) - Number(a.ts || 0));
-  const stockAnalysis = useMemo(() => buildStockMovementAnalysis(data, analysisDays), [data, analysisDays]);
+  const stockAnalysis = useMemo(() => buildStockMovementAnalysis(data, analysisDays), [
+    data.branches, data.products, data.stockMovements, data.stockTransferRequests, data.stockTransferDecisions,
+    data.purchases, data.invoices, data.orders, data.invoiceVoidRequests, data.invoiceVoidDecisions, data.payments, data.settings, analysisDays,
+  ]);
   const scopedStockRecommendations = stockAnalysis.recommendations.filter((entry) => analysisScope === "network" || entry.branchId === bId);
   const filteredStockRecommendations = scopedStockRecommendations.filter((entry) => {
     if (analysisFilter === "transfer") return entry.transferQty > 0;
@@ -13404,11 +13477,19 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow }) {
     upsertSession(next);
     setScanMsg(status === "cancelled" ? session.code + " cancelled." : session.code + " is now " + status + ".");
   };
+  const changeCount = (productId, calculate) => update((current) => ({
+    ...current,
+    stockCountSessions: (current.stockCountSessions || []).map((entry) => {
+      if (entry.id !== session?.id || entry.status !== "open") return entry;
+      const item = entry.items?.find((row) => row.productId === productId);
+      return item ? updateStockCountSessionItem(entry, productId, calculate(item.countedQty), operator) : entry;
+    }),
+  }));
   const setCount = (productId, raw) => {
-    if (!session || session.status !== "open") return;
     const cleaned = String(raw || "").replace(/\D/g, "");
-    const countedQty = cleaned === "" ? null : parseInt(cleaned, 10);
-    upsertSession(updateStockCountSessionItem(session, productId, countedQty, operator));
+    const countedQty = cleaned === "" ? null : Number(cleaned);
+    if (countedQty !== null && !Number.isSafeInteger(countedQty)) return;
+    changeCount(productId, () => countedQty);
   };
   const commitSession = async (confirmed = false) => {
     if (!session || session.status !== "open") return;
@@ -13528,8 +13609,7 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow }) {
     // Once the server has accepted the committed version, that older draft
     // must never be replayed and make the count appear editable again.
     await removeQueuedSyncEvents((event) => event.type === "stockCountSession" && event.id === session.id);
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    await onSyncNow?.({ forceFullPull: true, source: "stock-count-commit" });
+    void onSyncNow?.({ forceFullPull: true, source: "stock-count-commit" })?.catch(console.warn);
     setReport(buildStockCountReport(committed, rows, syncedMovements, data, bname));
     const debtCreated = (syncResult.automaticCashierDebtIds || []).length > 0;
     setScanMsg(committed.code + " committed. " + syncedMovements.length + " catalog adjustment(s) saved to the shared ledger." + (debtCreated ? " The server recorded the linked cashier debt; it can be reversed by correcting this count." : " No shortage debt was created."));
@@ -13604,9 +13684,8 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow }) {
       appendBarcodeScanLog({ barcode, status: "stock:not_in_session", productId: hit.product.id });
       return false;
     }
-    const nextQty = (Number(item.countedQty) || 0) + 1;
-    upsertSession(updateStockCountSessionItem(session, hit.product.id, nextQty, operator));
-    setScanMsg("Counted " + hit.name + " - running count " + nextQty + ".");
+    changeCount(hit.product.id, (previous) => (Number(previous) || 0) + 1);
+    setScanMsg("Scanned " + hit.name + " · added 1 to the count.");
     appendBarcodeScanLog({ barcode, status: "stock:counted_session", productId: hit.product.id, sessionId: session.id });
     return true;
   };
@@ -13642,6 +13721,7 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow }) {
       return false;
     }
     setFilter("all");
+    setCountPage(0);
     setQ(hit.name);
     setScanMsg("Selected " + hit.name + ". Enter its physical count manually.");
     appendBarcodeScanLog({ barcode, status: "stock_camera:selected", productId: hit.product.id, sessionId: session.id });
@@ -13911,10 +13991,10 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow }) {
         { id: "pricing", label: "Pricing", icon: Tags },
       ]} />
       <div className="ptools">
-        <select className="select" style={{ width: 180 }} value={bId} onChange={(e) => { setBId(e.target.value); setReport(null); setTemplateOpen(false); setTemplateSelectedIds([]); }}>
+        <select className="select" style={{ width: 180 }} value={bId} onChange={(e) => { setBId(e.target.value); setCountPage(0); setReport(null); setTemplateOpen(false); setTemplateSelectedIds([]); }}>
           {data.branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
         </select>
-        <div className="possearch"><Search /><input placeholder="Search product name, SKU, or barcode..." value={q} onChange={(e) => setQ(e.target.value)} /></div>
+        <div className="possearch"><Search /><input placeholder="Search product name, SKU, or barcode..." value={q} onChange={(e) => { setQ(e.target.value); setCountPage(0); }} /></div>
         <button className="btn sm btn-primary" onClick={() => setInventoryMode("quick")}><ClipboardCheck /> Quick inventory</button>
         <button className="btn sm btn-ghost" disabled={!!session} onClick={openCorrection} title={session ? "Finish or cancel the active stock count first" : "Correct a wrongly entered stock quantity"}><Wrench /> Correct stock</button>
         <button className={"btn sm " + (scannerOn ? "btn-primary" : "btn-ghost")} onClick={() => setScannerOn((v) => !v)}><Barcode /> USB scanner</button>
@@ -14002,17 +14082,19 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow }) {
           {salesDuringCount > 0 && <div className="notice" style={{ marginBottom: 12 }}>Sales happened after the snapshot. Commit will reconcile final stock as counted minus sold since start.</div>}
           {externalLoanUnits > 0 && <div className="notice" style={{ marginBottom: 12 }}><ArrowLeftRight /> {externalLoanUnits} unit{externalLoanUnits === 1 ? " is" : "s are"} currently with outside shops. They are shown below and already excluded from physical branch stock; do not count them as a cashier shortage.</div>}
           <div className="cfilter">
-            {[["all", "All"], ["uncounted", "Uncounted"], ["counted", "Counted"], ["variance", "Variances"]].map(([k, l]) => <button key={k} className={"seg" + (filter === k ? " on" : "")} onClick={() => setFilter(k)}>{l}</button>)}
-            <span className="cfilthint">{visibleRows.length} shown</span>
+            {[["all", "All"], ["uncounted", "Uncounted"], ["counted", "Counted"], ["variance", "Variances"]].map(([k, l]) => <button key={k} className={"seg" + (filter === k ? " on" : "")} onClick={() => { setFilter(k); setCountPage(0); }}>{l}</button>)}
+            <span className="cfilthint">{visibleRows.length} matching · Enter saves the quantity</span>
           </div>
           <div className="tablewrap tblscroll" style={{ marginTop: 12 }}>
             <table className="tbl"><thead><tr><th>Product</th><th>Expected</th><th>With shops</th><th>Counted</th><th>Variance</th><th>Value</th><th>Final</th></tr></thead>
-              <tbody>{visibleRows.map((row) => (
+              <tbody>{pageRows.map((row) => (
                 <tr key={row.productId} className={row.countedQty !== null ? "rowsel" : ""}>
                   <td><div className="nm">{row.product.name}</div><div className="mt2">{row.product.sku} / {row.product.size}</div></td>
                   <td style={{ fontWeight: 700 }}>{row.expectedQty}</td>
                   <td style={{ fontWeight: 700, color: row.externalLoanQty ? "var(--accent)" : "var(--muted-2)" }}>{row.externalLoanQty || "-"}</td>
-                  <td><input ref={(node) => { if (node) countInputRefs.current.set(row.productId, node); else countInputRefs.current.delete(row.productId); }} className="input" disabled={session.status !== "open"} style={{ width: 92, height: 38, fontFamily: "var(--font-mono)" }} inputMode="numeric" placeholder="Count" value={row.countedQty ?? ""} onChange={(e) => setCount(row.productId, e.target.value)} /></td>
+                  <td><PhysicalCountInput productName={row.product.name}
+                    inputRef={(node) => { if (node) countInputRefs.current.set(row.productId, node); else countInputRefs.current.delete(row.productId); }}
+                    disabled={session.status !== "open"} value={row.countedQty} onSave={(value) => setCount(row.productId, value)} /></td>
                   <td style={{ fontWeight: 700, color: row.varianceQty < 0 ? "var(--danger)" : row.varianceQty > 0 ? "var(--ok)" : "var(--muted-2)" }}>{row.countedQty === null ? "-" : (row.varianceQty > 0 ? "+" : "") + row.varianceQty}</td>
                   <td className="amt">{fmt(row.valueImpact, cur)}</td>
                   <td><div className="nm">{row.finalQty === null ? "-" : row.finalQty}</div>{row.soldSince > 0 && <div className="mt2">{row.soldSince} sold after snapshot</div>}</td>
@@ -14020,6 +14102,7 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow }) {
               ))}
               {visibleRows.length === 0 && <tr><td colSpan="7"><div className="notice">No products match.</div></td></tr>}</tbody></table>
           </div>
+          <StockCountPager total={visibleRows.length} page={page} onPage={setCountPage} />
         </div>
       )}
 
@@ -14119,7 +14202,7 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow }) {
               <div className="possearch" style={{ height: 44 }}><Search /><input autoFocus placeholder="Search name, SKU, or scan barcode..." value={cf.q} onChange={(event) => { setCf({ ...cf, q: event.target.value, productId: "", correctedQty: "" }); setCorrectionError(""); }} onKeyDown={(event) => { if (event.key === "Enter" || event.key === "Tab") { event.preventDefault(); selectCorrectionSearch(); } }} /></div>
               <button type="button" className="iconbtn" onClick={() => setCorrectionCameraOpen(true)} aria-label="Scan product barcode with camera" title="Scan product barcode with camera"><Camera /></button>
             </div>
-            {correctionTerm !== "" && !correctionProduct && <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 10 }}>{correctionMatches.length === 0 ? <span className="cust-meta">No match.</span> : correctionMatches.map((product) => <button key={product.id} className="inschip" onClick={() => selectCorrectionProduct(product)}>{product.name} - {productOnHand(data, product, bId)} on hand</button>)}</div>}
+            {correctionTerm !== "" && !correctionProduct && <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 10 }}>{correctionMatches.length === 0 ? <span className="cust-meta">No match.</span> : correctionMatches.map((product) => <button key={product.id} className="inschip" onClick={() => selectCorrectionProduct(product)}>{product.name} - {liveStock(product)} on hand</button>)}</div>}
             {correctionProduct && <>
               <div className="notice" style={{ marginTop: 12 }}><b>{correctionProduct.name}</b> - {correctionProduct.sku} - currently <b>{correctionCurrentQty}</b> on hand</div>
               <div className="grid2" style={{ marginTop: 12 }}>
@@ -14162,7 +14245,7 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow }) {
               <button type="button" className="iconbtn" onClick={() => { setLossError(""); setLossCameraOpen(true); }} aria-label="Scan product barcode with camera" title="Scan product barcode with camera"><Camera /></button>
             </div>
             {lossError && <div className="alert error" style={{ marginTop: 12 }}><AlertCircle />{lossError}</div>}
-            {lossTerm !== "" && !lossProd && <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 10 }}>{lossProdMatches.length === 0 ? <span className="cust-meta">No match.</span> : lossProdMatches.map((p) => <button key={p.id} className="inschip" onClick={() => selectLossProduct(p)}>{p.name} - {productOnHand(data, p, bId)} on hand</button>)}</div>}
+            {lossTerm !== "" && !lossProd && <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 10 }}>{lossProdMatches.length === 0 ? <span className="cust-meta">No match.</span> : lossProdMatches.map((p) => <button key={p.id} className="inschip" onClick={() => selectLossProduct(p)}>{p.name} - {liveStock(p)} on hand</button>)}</div>}
             {lossProd && <>
               <div className="notice" style={{ marginTop: 10 }}>{lossProd.name} - <b>{onHand(data, lossProd.id, bId)}</b> on hand at {bname}</div>
               <div className="grid2" style={{ marginTop: 12 }}><div><label className="label">Quantity lost</label><input className="input" inputMode="numeric" value={lf.qty} onChange={(e) => setLf({ ...lf, qty: e.target.value.replace(/\D/g, "") })} placeholder="1" /></div><div><label className="label">Reason</label><select className="select" value={lf.reason} onChange={(e) => setLf({ ...lf, reason: e.target.value })}>{LOSS_REASONS.map((r) => <option key={r}>{r}</option>)}</select></div></div>
@@ -14228,20 +14311,22 @@ function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, o
     () => externalLoanOutstandingByProduct(data, bId),
     [data.externalStockLoans, data.externalStockLoanReturns, bId]
   );
-  const products = sortProductsAZ(branchProductsUnique(data, bId));
+  const liveStock = useCountStockLookup(data, bId);
+  const products = useMemo(() => sortProductsAZ(branchProductsUnique(data, bId)), [data.products, bId]);
   const term = q.trim().toLowerCase();
+  const countBarcode = term ? findBarcodeCatalogEntry(data, term) : null;
   const matches = term ? products.filter((p) => (
     p.name.toLowerCase().includes(term)
     || p.sku.toLowerCase().includes(term)
     || productMatchesBarcode(p, term)
-    || productMatchesCatalog(p, findBarcodeCatalogEntry(data, term))
+    || productMatchesCatalog(p, countBarcode)
   )).slice(0, 60) : [];
   const selectedProducts = products.filter((p) => Object.prototype.hasOwnProperty.call(counts, p.id));
   const displayedProducts = term
     ? [...selectedProducts, ...matches.filter((p) => !Object.prototype.hasOwnProperty.call(counts, p.id))]
     : selectedProducts;
   const selectedRows = selectedProducts.map((product) => {
-    const current = productOnHand(data, product, bId);
+    const current = liveStock(product);
     const counted = Number(counts[product.id]);
     const item = draftItemsByProduct.get(product.id) || {};
     return { product, current, counted, externalLoanQty: externalLoanQtyByProduct.get(product.id) || 0, externalLoanQtyAtStart: Math.max(0, Number(item.externalLoanQty) || 0), variance: counted - current };
@@ -14257,7 +14342,8 @@ function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, o
     const existing = activeQuickInventoryDraft(sessions, bId);
     const base = existing || createQuickInventoryDraft({ id: uid("qid"), branchId: bId, operator, timestamp: now() });
     const product = products.find((entry) => entry.id === productId);
-    const next = updateQuickInventoryDraftCount(base, productId, countedQty, operator, now(), product ? productOnHand(data, product, bId) : 0, externalLoanQtyByProduct.get(productId) || 0);
+    const value = typeof countedQty === "function" ? countedQty(quickInventoryDraftCounts(base)[productId]) : countedQty;
+    const next = updateQuickInventoryDraftCount(base, productId, value, operator, now(), product ? liveStock(product) : 0, externalLoanQtyByProduct.get(productId) || 0);
     return {
       ...d,
       stockCountSessions: existing
@@ -14306,7 +14392,7 @@ function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, o
       appendBarcodeScanLog({ barcode, status: hit?.unavailable ? "quick_inventory:branch_unavailable" : "quick_inventory:not_found" });
       return false;
     }
-    persistDraftCount(hit.product.id, (parseInt(counts[hit.product.id], 10) || 0) + 1);
+    persistDraftCount(hit.product.id, (previous) => (parseInt(previous, 10) || 0) + 1);
     setMessage("Counted " + hit.name + ". Scan again to increase its physical count.");
     appendBarcodeScanLog({ barcode, status: "quick_inventory:counted", productId: hit.product.id });
     return true;
@@ -14477,7 +14563,7 @@ function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, o
       // browser refresh can replay the old draft after this committed count.
       await removeQueuedSyncEvents((event) => event.type === "stockCountSession" && event.id === quickInventoryId);
       await new Promise((resolve) => setTimeout(resolve, 50));
-      await onSyncNow?.({ forceFullPull: true, source: "quick-inventory-commit" });
+      void onSyncNow?.({ forceFullPull: true, source: "quick-inventory-commit" })?.catch(console.warn);
       setReport({ ts, branchName: bname, code: quickInventoryBatch.code, rows: selectedRows, adjustments: syncedAdjustments.length });
       setQ("");
       const debtCreated = (syncResult.automaticCashierDebtIds || []).length > 0;
@@ -14534,7 +14620,7 @@ function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, o
               {!displayedProducts.length && <tr><td colSpan="6"><div className="empty"><Search /><b>{term ? "No matching products" : "Search or scan a product to begin"}</b><span>Quick inventory changes only the products you count.</span></div></td></tr>}
               {displayedProducts.map((p) => {
                 const selected = Object.prototype.hasOwnProperty.call(counts, p.id);
-                const current = productOnHand(data, p, bId);
+                const current = liveStock(p);
                 const counted = selected ? Number(counts[p.id]) : null;
                 const difference = selected ? counted - current : null;
                 const externalLoanQty = externalLoanQtyByProduct.get(p.id) || 0;
