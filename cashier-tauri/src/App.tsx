@@ -905,6 +905,13 @@ export default function App() {
   const inventoryDebtTotal = inventoryDebtEntries.reduce((sum, entry) => sum + entry.outstandingCents, 0);
   const debtTrackerTotal = carriedDebtTotal + inventoryDebtTotal;
   const cashierDebtCount = carriedDebts.length + inventoryDebtEntries.length;
+  const serviceSales = useMemo(() => {
+    const totals = { dine_in: 0, takeaway: 0 };
+    for (const invoice of activeTodayInvoices) {
+      if (invoice.serviceType) totals[invoice.serviceType] += Number(invoice.totalCents || 0);
+    }
+    return totals;
+  }, [activeTodayInvoices]);
   const salesInvoiceTotal = activeTodayInvoices.reduce((sum, invoice) => sum + Number(invoice.totalCents || 0), 0);
   const customerDebtInvoices = useMemo(() => {
     const customerKey = normalize(customerName);
@@ -1476,7 +1483,7 @@ export default function App() {
     const receiptNumber = `RCP-${terminal.branchId.toUpperCase()}-${Date.now().toString().slice(-6)}`;
     const nextReceipt: Receipt = {
       number: receiptNumber,
-      ...(canChooseService ? { serviceType } : {}),
+      serviceType: takeaway ? "takeaway" : "dine_in",
       branchName: branch?.name || terminal.branchId,
       cashierName: account.name,
       customerName: customerName.trim(),
@@ -1747,6 +1754,10 @@ export default function App() {
             <div className="rail-card-head">
               <span>Sales today</span>
               <strong>{money(salesInvoiceTotal)}</strong>
+            </div>
+            <div className="cashier-service-wallets" aria-label="Sales by service">
+              <div className="dine-in"><span>Dine in sales</span><strong>{money(serviceSales.dine_in)}</strong></div>
+              <div className="takeaway"><span>Take away sales</span><strong>{money(serviceSales.takeaway)}</strong></div>
             </div>
             <div className="rail-sales-chips">
               <div className="rail-chip paid"><b>{paidTodayCount}</b><span>Paid</span></div>
@@ -4803,6 +4814,7 @@ function ReceiptPreview({ receipt, onClose }: { receipt: Receipt; onClose: () =>
           <p>{formatBusinessDateTime(receipt.ts)}</p>
           <p>Receipt: {receipt.number}</p>
           <p>Cashier: {receipt.cashierName}</p>
+          {receipt.serviceType && <p>Service: <strong>{receipt.serviceType === "takeaway" ? "Take away" : "Dine in"}</strong></p>}
           <p>Customer: {receipt.customerName}</p>
           {receipt.note && <p>Note: {receipt.note}</p>}
           <hr />

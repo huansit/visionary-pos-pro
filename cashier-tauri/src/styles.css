@@ -10118,3 +10118,10 @@ body {
 @media (max-width: 390px) {
   .cashier-service-screen > section > .cashier-service-options { grid-template-columns: 1fr; }
 }
+
+.cashier-service-wallets{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin:8px 0}
+.cashier-service-wallets>div{display:grid;gap:3px;min-width:0;padding:7px;border:1px solid currentColor;border-radius:8px}
+.cashier-service-wallets .dine-in{color:#176347;background:#e9f8ef}
+.cashier-service-wallets .takeaway{color:#8b3812;background:#fff1e7}
+.cashier-service-wallets span{font-size:11px;font-weight:750}
+.cashier-service-wallets strong{font-size:14px;overflow-wrap:anywhere}

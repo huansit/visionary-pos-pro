@@ -4986,6 +4986,11 @@ body{overscroll-behavior:none}
   .ptab{flex:1;padding:11px;border-radius:11px;border:1px solid var(--border-soft);background:var(--surface);font-weight:700;font-size:13px;cursor:pointer;font-family:inherit;color:var(--muted)}
   .ptab.on{background:linear-gradient(135deg,var(--accent),var(--accent-2));color:#fff;border-color:transparent}
 }
+.service-sales-wallets{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:12px}
+.service-sales-wallets>div{min-width:0;display:grid;gap:3px;border:1px solid var(--border-soft);border-inline-start:4px solid #237852;border-radius:10px;background:var(--surface);padding:9px 12px}
+.service-sales-wallets>div+div{border-inline-start-color:#bc5b23}
+.service-sales-wallets strong{font-size:clamp(14px,2.5vw,22px);overflow-wrap:anywhere}
+.service-sales-wallets small{color:var(--muted)}
 .cashtiles{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:18px}
 @media (max-width:720px){.cashtiles{grid-template-columns:repeat(2,1fr)}}
 @media (max-width:460px){.cashtiles{grid-template-columns:1fr}}
@@ -8683,6 +8688,9 @@ function Register({ data, update, online, employee, branch, environmentMode = "t
     (qNorm === "" || p.name.toLowerCase().includes(qNorm) || p.sku.toLowerCase().includes(qNorm) || productMatchesBarcode(p, q) || productMatchesCatalog(p, findBarcodeCatalogEntry(data, q))));
 
   const mine = operationalInvoices(data).filter((i) => i.cashierId === employee.id);
+  const serviceDayStart = branchLastEndDay(data, branch.id);
+  const serviceSales = salesByService(mine.filter((invoice) => invoice.branchId === branch.id
+    && (serviceDayStart ? Number(invoice.ts || 0) > serviceDayStart : isToday(invoice.ts))));
   const myDebts = mine.filter((i) => invIsDebt(i));
   const myOpen = mine.filter((i) => !invIsDebt(i) && invOutstanding(i) > 0);
   const myOverdue = myOpen.filter((i) => invIsOverdue(i));
@@ -8964,7 +8972,7 @@ function Register({ data, update, online, employee, branch, environmentMode = "t
     const inv = { id: uid("inv"), number: receiptNo, customerId: null, customerName: ident.trim(), note: note.trim(),
       cashierId: employee.id, cashier: employee.name, branchId: branch.id, date: businessDateValue(ts, data.settings.timeZone), totalCents: total, paidCents: 0,
       items: lines.map((l) => { const product = data.products.find((entry) => entry.id === l.productId); return { productId: l.productId, name: l.name, sku: product?.sku || "", qty: l.qty, priceCents: l.priceCents, unitCostCents: product ? branchInventoryCostCents(data, product, branch.id) : 0 }; }),
-      ...(canChooseService ? { serviceType } : {}), method: "Invoice", carriedOver: false, ts, synced };
+      serviceType: takeaway ? "takeaway" : "dine_in", method: "Invoice", carriedOver: false, ts, synced };
     const movements = lines.map((l) => { const product = data.products.find((entry) => entry.id === l.productId); return { id: uid("mv"), productId: l.productId, branchId: branch.id, invoiceId: inv.id, qty: -l.qty, unitCostCents: product ? branchInventoryCostCents(data, product, branch.id) : 0, reason: "Sale " + inv.number, ts, synced }; });
     update((d) => ({ ...d, invoices: [...d.invoices, inv], stockMovements: [...d.stockMovements, ...movements] }));
     setReceipt(inv); setCart({}); setIdent(""); setNote("");
@@ -9037,6 +9045,7 @@ function Register({ data, update, online, employee, branch, environmentMode = "t
 
   return (
     <div className="fade cashier-workstation">
+      <ServiceSalesWallets totals={serviceSales} currency={cur} />
       {canChooseService && <label className="cashier-service-choice">
         <span>Service</span>
         <select className="select" aria-label="Sale service" disabled={lines.length > 0} value={serviceType}
@@ -9503,7 +9512,7 @@ function invoiceReceiptPrintHtml(receipts, cur) {
   const sections = receipts.map(({ inv, store }, index) => {
     const items = normalizedReceiptItems(inv);
     const itemRows = items.map((item) => `<div class="line"><strong>${escapeReceiptHtml(item.name)}${item.voided ? " — VOIDED" : ""}</strong><div class="line-detail"><span>${escapeReceiptHtml(item.voided ? `${item.originalQty} x ${fmt(item.priceCents, cur)}${item.qty > 0 ? ` (${item.qty} remaining)` : ""}` : `${item.qty} x ${fmt(item.priceCents, cur)}`)}</span><b>${escapeReceiptHtml(fmt(item.totalCents, cur))}</b></div></div>`).join("");
-    return `<main class="receipt receipt-${index}"><h1>${escapeReceiptHtml(store)}</h1><p>${escapeReceiptHtml(formatBusinessDateTime(inv.ts))}</p><p>Receipt: ${escapeReceiptHtml(inv.number || inv.receiptNo)}</p><p>Cashier: ${escapeReceiptHtml(invoiceCashierName(inv))}</p><p>Customer: ${escapeReceiptHtml(inv.customerName || "Walk-in")}</p>${inv.note ? `<p>Note: ${escapeReceiptHtml(inv.note)}</p>` : ""}<hr/>${itemRows || '<div class="line"><strong>No items recorded</strong></div>'}<hr/><div class="total"><span>Total</span><b>${escapeReceiptHtml(fmt(inv.totalCents, cur))}</b></div><p>${escapeReceiptHtml(invoiceReceiptStatus(inv, cur))}</p>${cashDepositAuditPrintHtml(inv, cur)}<p>Thank you.</p></main>`;
+    return `<main class="receipt receipt-${index}"><h1>${escapeReceiptHtml(store)}</h1><p>${escapeReceiptHtml(formatBusinessDateTime(inv.ts))}</p><p>Receipt: ${escapeReceiptHtml(inv.number || inv.receiptNo)}</p><p>Cashier: ${escapeReceiptHtml(invoiceCashierName(inv))}</p>${inv.serviceType ? `<p><strong>Service: ${inv.serviceType === "takeaway" ? "Take away" : "Dine in"}</strong></p>` : ""}<p>Customer: ${escapeReceiptHtml(inv.customerName || "Walk-in")}</p>${inv.note ? `<p>Note: ${escapeReceiptHtml(inv.note)}</p>` : ""}<hr/>${itemRows || '<div class="line"><strong>No items recorded</strong></div>'}<hr/><div class="total"><span>Total</span><b>${escapeReceiptHtml(fmt(inv.totalCents, cur))}</b></div><p>${escapeReceiptHtml(invoiceReceiptStatus(inv, cur))}</p>${cashDepositAuditPrintHtml(inv, cur)}<p>Thank you.</p></main>`;
   }).join("");
   return `<!doctype html><html><head><meta charset="utf-8"/><title>Invoice receipts</title><style id="receipt-page-rules"></style><style>
 *{box-sizing:border-box}html,body{margin:0;width:80mm;background:#fff;color:#000}body{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;line-height:1.35;overflow-wrap:anywhere;writing-mode:horizontal-tb}
@@ -12938,6 +12947,27 @@ function DashboardCloudHealth({ data, online, maintenance, onSyncAll, onRefreshM
   );
 }
 
+function salesByService(invoices) {
+  const totals = {
+    dine_in: { count: 0, cents: 0 },
+    takeaway: { count: 0, cents: 0 },
+    unspecified: { count: 0, cents: 0 },
+  };
+  for (const invoice of invoices) {
+    const service = invoice.serviceType === "dine_in" || invoice.serviceType === "takeaway" ? invoice.serviceType : "unspecified";
+    totals[service].count += 1;
+    totals[service].cents += Math.max(0, Number(invoice.totalCents) || 0);
+  }
+  return totals;
+}
+
+function ServiceSalesWallets({ totals, currency }) {
+  return <section className="service-sales-wallets" aria-label="Sales by service">
+    <div><span>Dine in sales</span><strong>{fmt(totals.dine_in.cents, currency)}</strong><small>{totals.dine_in.count} invoices</small></div>
+    <div><span>Take away sales</span><strong>{fmt(totals.takeaway.cents, currency)}</strong><small>{totals.takeaway.count} invoices</small></div>
+  </section>;
+}
+
 function DashboardTab({ data, update, branch, online, maintenance, onSyncAll, onRefreshMaintenance, onRunMaintenance, onOpenPayments }) {
   const cur = data.settings.currency;
   const timeZone = normalizeBusinessTimeZone(data.settings.timeZone);
@@ -12949,6 +12979,7 @@ function DashboardTab({ data, update, branch, online, maintenance, onSyncAll, on
   const businessPeriodStart = branchLastEndDay(data, branch.id);
   const todayInv = branchInvoices.filter((invoice) => Number(invoice.ts || 0) > businessPeriodStart);
   const todaySales = todayInv.reduce((s, i) => s + i.totalCents, 0);
+  const serviceSales = salesByService(todayInv);
   const currentSaleMoves = data.stockMovements.filter((movement) => {
     if (movement.branchId !== branch.id || saleMoveAccountingTs(data, movement) <= businessPeriodStart || !isInvoiceSaleMovement(movement)) return false;
     const invoice = saleMoveInvoice(data, movement);
@@ -13004,6 +13035,7 @@ function DashboardTab({ data, update, branch, online, maintenance, onSyncAll, on
         </div>
       </div>
 
+      <ServiceSalesWallets totals={serviceSales} currency={cur} />
       <DashboardCloudHealth data={data} online={online} maintenance={maintenance} onSyncAll={onSyncAll} onRefreshMaintenance={onRefreshMaintenance} onRunMaintenance={onRunMaintenance} />
 
       <div className="dash2 dashboard-sales-trend">
@@ -18451,7 +18483,7 @@ function AIManagerTab({ data, sessionToken }) {
 
 /* ---- Reports ---- */
 const RSUBS = [
-  ["overview", "Overview"], ["products", "Product Reports"], ["pnl", "Profit & Loss"],
+  ["overview", "Overview"], ["service", "Sales by Service"], ["products", "Product Reports"], ["pnl", "Profit & Loss"],
   ["inventory", "Inventory Analytics"], ["reorder", "Reorder Forecast"], ["cashier", "Debts"],
   ["open", "Open Invoices"], ["overdue", "Overdue Invoices"], ["voided", "Voided Invoices"],
   ["credit", "Debt Recovery"], ["expenses", "Expense Reports"], ["loss", "Loss & Damage"], ["transfers", "Transfer History"],
@@ -18772,6 +18804,11 @@ function ReportsTab({ data, initialTab, onOpenCashierCredit }) {
 
   const invs = activeInvoices.filter((i) => inRange(i.ts) && inBranch(i.branchId));
   const recInvs = invs.filter((i) => invRecognized(i, data)); // counted in P&L only after payment and end-of-day
+  const grossServiceSales = salesByService(invs);
+  const recognizedServiceSales = salesByService(recInvs);
+  const serviceRows = [
+    ["dine_in", "Dine in"], ["takeaway", "Take away"], ["unspecified", "Service not recorded"],
+  ].map(([id, label]) => ({ label, gross: grossServiceSales[id], recognized: recognizedServiceSales[id] }));
   const invById = invoicesById;
   const reportSaleInvoice = (movement) => {
     const id = String(movement.invoiceId || "").trim();
@@ -19192,6 +19229,11 @@ function ReportsTab({ data, initialTab, onOpenCashierCredit }) {
   // export builder for the active sub-report
   const buildExport = () => {
     const m = (c) => (c / 100);
+    if (sub === "service") return {
+      name: "sales-by-service",
+      headers: ["Service", "Invoices", "Gross sales", "Recognized sales"],
+      rows: serviceRows.map(({ label, gross, recognized }) => [label, gross.count, m(gross.cents), m(recognized.cents)]),
+    };
     if (sub === "products") return {
       name: "product-report",
       headers: ["Product", "SKU", "Category", "Units sold", "Voided units", "Revenue", "Profit", "Margin %", "On hand", "Movement"],
@@ -19252,6 +19294,7 @@ function ReportsTab({ data, initialTab, onOpenCashierCredit }) {
     const t = buildExport();
     const titleMap = {
       overview: "Daily Sales Report",
+      service: "Sales by Service",
       products: "Product Sales Report",
       pnl: "Product Profit & Loss Report",
       inventory: "Inventory Report",
@@ -19402,6 +19445,19 @@ function ReportsTab({ data, initialTab, onOpenCashierCredit }) {
         </div>
       </div>
       <div className="subtabs">{RSUBS.map(([k, lbl]) => (<button key={k} className={"wtab" + (sub === k ? " on" : "")} onClick={() => setSub(k)}>{lbl}</button>))}</div>
+
+      {sub === "service" && (
+        <div className="panel">
+          <PageHead title="Sales by Service" sub="Recognized sales include paid invoices from closed business days." />
+          <ServiceSalesWallets totals={grossServiceSales} currency={cur} />
+          <div className="tablewrap"><table className="tbl">
+            <thead><tr><th>Service</th><th>Invoices</th><th>Gross sales</th><th>Recognized sales</th></tr></thead>
+            <tbody>{serviceRows.map(({ label, gross, recognized }) => <tr key={label}>
+              <td>{label}</td><td>{gross.count}</td><td className="amt">{fmt(gross.cents, cur)}</td><td className="amt">{fmt(recognized.cents, cur)}</td>
+            </tr>)}</tbody>
+          </table></div>
+        </div>
+      )}
 
       {sub === "overview" && (
         <>
