@@ -2111,6 +2111,20 @@ test("6e. product branch maps isolate price and moving average cost by branch", 
 
   await expectAuthoritativeValues(sipTerminal, 310000, 200000);
   await expectAuthoritativeValues(cptTerminal, 0, 0, 310000);
+
+  await withAdminSession(request(app).post("/api/sync/push")).send({ events: [{
+    id: "shared-overlay-without-sip-price",
+    type: "branchProduct",
+    payload: { productId: branchOnlyProduct.id, branchPrices: { b_cpt: { priceCents: 290000 } } },
+  }] }).expect(200);
+
+  await withTerminalAuth(request(app).get("/api/sync/catalog"), cptTerminal).expect(200)
+    .expect(({ body }) => assert.equal(body.products.find((item) => item.sku === branchOnlyProduct.payload.sku).takeawayPriceCents, 310000));
+  await withAdminSession(request(app).get("/api/sync/takeaway-price-audit")).expect(200)
+    .expect(({ body }) => {
+      assert.ok(body.checked > 0);
+      assert.ok(!body.missing.some((item) => item.sku === branchOnlyProduct.payload.sku));
+    });
 });
 
 test("6f. Cape Town catalog restores a missing name without discarding the newer product record", async () => {

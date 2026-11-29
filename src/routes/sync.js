@@ -2,7 +2,7 @@ import { branchPayloadIsEnabled, branchOperationsEnabled } from "../branchOperat
 import { applyApprovedInvoiceLineVoids } from "../../frontend/src/admin/invoiceLineVoidReconciliation.js";
 import { Router } from "express";
 import { isMySql, isPgMem, pool, q, serverNow } from "../db.js";
-import { loadUserSession, requireDevice } from "../auth.js";
+import { loadUserSession, requireDevice, requireOwnerOrAdmin } from "../auth.js";
 import { addRealtimeClient, getLatestRealtimeChange, getRealtimeVersion, publishSyncChange } from "../realtime.js";
 
 const router = Router();
@@ -527,8 +527,11 @@ function normalizeProduct(row, branchId, stockQty, overlay = {}) {
   };
 }
 
-router.get("/catalog", requireDevice, async (req, res) => {
-  const branchId = req.deviceBranchId;
+router.get("/catalog", requireDevice, (req, res) => terminalCatalog(req, res));
+router.get("/takeaway-price-audit", requireOwnerOrAdmin, (req, res) => terminalCatalog(req, res, true));
+
+async function terminalCatalog(req, res, auditTakeaway = false) {
+  const branchId = auditTakeaway ? "b_cpt" : req.deviceBranchId;
   const takeawaySource = branchId === "b_cpt" ? "b_sip" : null;
   if (!branchId) return res.status(403).json({ error: "terminal_branch_required" });
 
@@ -626,7 +629,11 @@ router.get("/catalog", requireDevice, async (req, res) => {
         overlaysByProduct.set(productId, mergeOverlay(overlaysByProduct.get(productId), productOverlayFromPayload(payload, branchId)));
       }
       if (takeawaySource && (!recordBranchId || recordBranchId === takeawaySource)) {
-        takeawayOverlays.set(productId, mergeOverlay(takeawayOverlays.get(productId), productOverlayFromPayload(payload, takeawaySource)));
+        const mappedPrice = centsFromBranchValue(branchValueFromMap(payload, PRODUCT_PRICE_MAP_FIELDS, takeawaySource));
+        const price = mappedPrice ?? (recordBranchId === takeawaySource
+          ? fieldCentsFromPayload(payload, PRODUCT_PRICE_CENT_FIELDS, PRODUCT_PRICE_MONEY_FIELDS)
+          : null);
+        if (price !== null) takeawayOverlays.set(productId, price);
       }
     }
 
@@ -657,18 +664,33 @@ router.get("/catalog", requireDevice, async (req, res) => {
           : baseStock;
         const product = normalizeProduct(row, branchId, stockQty, overlay);
         if (!takeawaySource) return product;
-        const sipcityRow = (rowsByKey.get(productCatalogKey(row)) || [])
-          .filter((entry) => !entry.deleted && (entry.branchId || entry.payload?.branchId || entry.payload?.branch_id) === takeawaySource)
-          .reduce((preferred, entry) => preferCatalogRecord(preferred, entry), null);
-        const pricePayload = sipcityRow?.payload || row.payload || {};
-        const priceBranch = sipcityRow?.branchId || pricePayload.branchId || pricePayload.branch_id || row.branchId;
-        const sourcePrice = priceBranch && priceBranch !== takeawaySource && !hasBranchMap(pricePayload, PRODUCT_PRICE_MAP_FIELDS)
-          ? null : productOverlayFromPayload(pricePayload, takeawaySource).priceCents;
-        const takeawayPriceCents = takeawayOverlays.get(productId)?.priceCents ?? sourcePrice ?? 0;
+        let sourcePrice = null;
+        for (const entry of rowsByKey.get(productCatalogKey(row)) || []) {
+          if (entry.deleted) continue;
+          const payload = entry.payload || {};
+          const ownerBranch = entry.branchId || payload.branchId || payload.branch_id;
+          const mappedPrice = centsFromBranchValue(branchValueFromMap(payload, PRODUCT_PRICE_MAP_FIELDS, takeawaySource));
+          const directPrice = ownerBranch === takeawaySource && !hasBranchMap(payload, PRODUCT_PRICE_MAP_FIELDS)
+            ? fieldCentsFromPayload(payload, PRODUCT_PRICE_CENT_FIELDS, PRODUCT_PRICE_MONEY_FIELDS) : null;
+          sourcePrice = mappedPrice ?? directPrice;
+          if (sourcePrice !== null) break;
+        }
+        const payload = row.payload || {};
+        const sharedPrice = !(row.branchId || payload.branchId || payload.branch_id) && !hasBranchMap(payload, PRODUCT_PRICE_MAP_FIELDS)
+          ? fieldCentsFromPayload(payload, PRODUCT_PRICE_CENT_FIELDS, PRODUCT_PRICE_MONEY_FIELDS) : null;
+        const takeawayPriceCents = takeawayOverlays.get(productId) ?? sourcePrice ?? sharedPrice ?? 0;
         return { ...product, takeawayPriceCents };
 
       })
       .sort((a, b) => a.name.localeCompare(b.name) || String(a.sku || "").localeCompare(String(b.sku || "")));
+
+    if (auditTakeaway) {
+      const missing = products.filter((product) => !(product.takeawayPriceCents > 0));
+      return res.json({
+        checked: products.length,
+        missing: missing.map(({ id, sku, name, stockQty }) => ({ id, sku, name, stockQty })),
+      });
+    }
 
     // Include the branch's latest business-day boundary in the compact catalog
     // response. Terminals use this as an authoritative fallback when an older
@@ -793,7 +815,7 @@ router.get("/catalog", requireDevice, async (req, res) => {
     console.error("catalog failed:", error);
     res.status(500).json({ error: "catalog_failed" });
   }
-});
+}
 
 const EVENT_TYPES = new Set([
   "invoice",

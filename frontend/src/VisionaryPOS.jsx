@@ -9950,7 +9950,7 @@ function AdminWorkspace({ data, update, branch, user, role, rights, sessionToken
       case "invoices": return <InvoicesTab key={invoiceFocus?.key || "invoices"} data={data} update={update} branch={branch} user={invoiceSettlementActor} initialCashier={invoiceFocus?.cashier || "all"} initialFilter={invoiceFocus?.filter || "all"} environmentMode={normalizeEnvironmentMode(environment?.mode || data?.settings?.environmentMode || "test")} onOpenDebtPayments={openDebtPayments} />;
     case "customers": return <CustomersTab data={data} branch={branch} />;
       case "glovo": return <GlovoOrdersTab data={data} update={update} />;
-      case "pricing": return <PricingTab data={data} update={update} branch={branch} />;
+      case "pricing": return <PricingTab data={data} update={update} branch={branch} isAdmin={isAdmin} />;
       case "products": return <ProductsTab data={data} update={update} branch={branch} isAdmin={isAdmin} onNavigate={activateWorkspace} />;
       case "stock": return <StockTab data={data} update={update} branch={branch} onNavigate={activateWorkspace} onSyncNow={onSyncNow} onOpenStockFiles={canAccess("documents") ? openStockFiles : null} />;
       case "purchases": return <PurchasesTab data={data} update={update} branch={branch} isAdmin={isAdmin} actor={user} onNavigate={activateWorkspace} onSyncNow={onSyncNow} />;
@@ -17756,7 +17756,7 @@ function ExternalStockLoansTab({ data, update, branch, actor }) {
   </div>;
 }
 
-function PricingTab({ data, update, branch }) {
+function PricingTab({ data, update, branch, isAdmin }) {
   const cur = data.settings.currency;
   const [bId, setBId] = useState(branch.id);
   const [q, setQ] = useState("");
@@ -17768,6 +17768,19 @@ function PricingTab({ data, update, branch }) {
   const [scannerOn, setScannerOn] = useState(false);
   const [scanMessage, setScanMessage] = useState("");
   const [scannedPricingKey, setScannedPricingKey] = useState("");
+  const [takeawayAudit, setTakeawayAudit] = useState(null);
+  const [checkingTakeaway, setCheckingTakeaway] = useState(false);
+  const checkTakeawayPrices = async () => {
+    setCheckingTakeaway(true);
+    setTakeawayAudit(null);
+    try {
+      setTakeawayAudit(await authGet("/api/sync/takeaway-price-audit", { session: true }));
+    } catch (error) {
+      setTakeawayAudit({ error: error.message });
+    } finally {
+      setCheckingTakeaway(false);
+    }
+  };
   const priceInputRefs = useRef(new Map());
   useEffect(() => {
     setBId(branch.id);
@@ -17880,7 +17893,19 @@ function PricingTab({ data, update, branch }) {
   };
   return (
     <div className="pricing-workspace">
-      <PageHead title="Branch Pricing" sub="Edit selling prices by branch. Prices below cost are blocked." />
+      <PageHead title="Branch Pricing" sub="Edit selling prices by branch. Prices below cost are blocked."
+        right={isAdmin && <button type="button" className="btn sm btn-ghost" disabled={checkingTakeaway}
+          onClick={checkTakeawayPrices}><Search /> {checkingTakeaway ? "Checking…" : "Check takeaway prices"}</button>} />
+      {takeawayAudit && <div className="notice" role="status">
+        {takeawayAudit.error ? "Could not check takeaway prices. " + takeawayAudit.error : <>
+          <b>{takeawayAudit.missing.length} of {takeawayAudit.checked} Cape Town catalogue products need a takeaway price.</b>
+          {takeawayAudit.missing.length > 0 && <ul>{takeawayAudit.missing.map((item) =>
+            <li key={item.id}><button type="button" className="linknum" onClick={() => {
+              setBId("b_sip"); setQ(item.sku || item.name); setScannedPricingKey(""); setScanMessage("");
+            }}>{item.name} · {item.sku || item.id}</button> · {item.stockQty} in stock</li>
+          )}</ul>}
+        </>}
+      </div>}
       {priceErr && <div className="alert error" style={{ marginBottom: 12 }}>{priceErr}</div>}
       {priceNotice && <div className="notice" style={{ marginBottom: 12 }}>{priceNotice}</div>}
       <div className="pricing-toolbar">

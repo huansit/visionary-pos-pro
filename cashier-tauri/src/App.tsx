@@ -255,20 +255,20 @@ function productSaleBlockReason(product: Product, currentQty = 0) {
   return "";
 }
 
-function productStatusText(product: Product, reservedQty = 0) {
-  const stock = Math.max(0, productStock(product) - reservedQty);
-  if (stock <= 0) return "Out";
-  if (product.priceCents <= 0) return "No price";
+function productActionLabel(product: Product, reservedQty: number, takeaway: boolean) {
+  if (["disabled", "inactive", "deleted"].includes(String(product.status || "active").trim().toLowerCase())) return "Disabled";
+  const stock = productStock(product);
+  if (stock <= 0) return "Out of stock";
+  if (reservedQty >= stock) return "All in cart";
+  if (product.priceCents <= 0) return takeaway ? "No takeaway price" : "No selling price";
   if (product.costCents > 0 && product.priceCents < product.costCents) return "Below cost";
-  if (stock <= 5) return "Low";
-  return `${stock} in`;
+  return "Add";
 }
 
 function productStatusClass(product: Product, reservedQty = 0) {
   const stock = Math.max(0, productStock(product) - reservedQty);
-  if (productSaleBlockReason(product, reservedQty)) return "out";
-  if (stock <= 5) return "low";
-  return "ok";
+  if (stock <= 0) return "out";
+  return stock <= 5 ? "low" : "ok";
 }
 
 function productStockLabel(product: Product, reservedQty = 0) {
@@ -1437,7 +1437,8 @@ export default function App() {
     const currentQty = cart[product.id]?.qty || 0;
     const blocked = productSaleBlockReason(pricedProduct(product), currentQty);
     if (blocked) {
-      setError(blocked);
+      setError(takeaway && (product.takeawayPriceCents ?? 0) <= 0 && productStock(product) > currentQty
+        ? `${product.name} has no takeaway price set.` : blocked);
       setStatus("Sale blocked.");
       setQuery("");
       focusSearch();
@@ -1975,6 +1976,7 @@ export default function App() {
                 const product = pricedProduct(catalogProduct);
                 const reservedQty = cart[product.id]?.qty || 0;
                 const blocked = productSaleBlockReason(product, reservedQty);
+                const actionLabel = productActionLabel(product, reservedQty, takeaway);
                 const productName = String(product.name || "").trim()
                   || String(product.sku || product.barcode || "").trim()
                   || "Unnamed product";
@@ -1983,16 +1985,17 @@ export default function App() {
                     className={"product-card" + (blocked ? " is-blocked" : "")}
                     key={product.id}
                     aria-disabled={Boolean(blocked)}
+                    title={blocked || undefined}
                     onClick={() => addToCart(catalogProduct)}
                   >
                     <span className="product-name" title={productName}>{productName}</span>
-                    <b className="product-price">{money(product.priceCents)}</b>
+                    <b className="product-price">{product.priceCents > 0 ? money(product.priceCents) : "Price not set"}</b>
                     <span className="product-sku">SKU {product.sku || product.barcode || "No code"}</span>
                     <span className={"product-stock-row " + productStatusClass(product, reservedQty)}>
                       <i />
                       <b>{productStockLabel(product, reservedQty)}</b>
                     </span>
-                    <span className={"product-action " + (blocked ? "blocked" : "available")}>{blocked ? "Out of stock" : "Add"}</span>
+                    <span className={"product-action " + (blocked ? "blocked" : "available")}>{actionLabel}</span>
                   </button>
                 );
               })}
