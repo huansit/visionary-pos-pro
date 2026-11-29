@@ -789,6 +789,7 @@ export default function App() {
   const [terminal, setTerminal] = useState<TerminalCredentials | null>(null);
   const [account, setAccount] = useState<Account | null>(null);
   const [sessionToken, setSessionToken] = useState("");
+  const [clearingCache, setClearingCache] = useState(false);
   const [branches, setBranches] = useState<Branch[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
@@ -1161,8 +1162,9 @@ export default function App() {
         if (!receipt) {
           const { repair } = await cashierDeviceRepair(terminal);
           if (!repair || stopped || catalogSyncInFlight.current) return;
-          const synced = await refreshCatalog(terminal, { silent: true });
-          if (synced && repair.action === "cache-sync") clearFingerprintTemplateCache();
+          const synced = repair.action === "cache-sync"
+            ? await rebuildDeviceCache(terminal)
+            : await refreshCatalog(terminal, { silent: true });
           receipt = { id: repair.id, outcome: synced ? "completed" : "failed" };
         }
         if (!stopped) {
@@ -1401,6 +1403,36 @@ export default function App() {
       return synced;
     } finally {
       catalogSyncInFlight.current = false;
+    }
+  }
+
+  async function rebuildDeviceCache(nextTerminal: TerminalCredentials) {
+    // Replace the saved catalogue only after the cloud returns fresh data.
+    const refreshed = await refreshCatalog(nextTerminal, { silent: true });
+    if (refreshed) clearFingerprintTemplateCache();
+    return refreshed;
+  }
+
+  async function clearDeviceCache() {
+    if (!terminal || clearingCache) return;
+    if (!navigator.onLine) {
+      setError("Connect to the internet before clearing the cashier cache.");
+      return;
+    }
+    if (catalogSyncInFlight.current) {
+      setStatus("Sync is already running. Try Clear cache once it finishes.");
+      return;
+    }
+    setClearingCache(true);
+    setStatus("Rebuilding the cashier cache from the cloud...");
+    try {
+      if (await rebuildDeviceCache(terminal)) {
+        setStatus("Cache cleared. Catalogue refreshed from the cloud.");
+      } else {
+        setStatus("Cache refresh did not complete. Try again when connected.");
+      }
+    } finally {
+      setClearingCache(false);
     }
   }
 
@@ -1739,6 +1771,7 @@ export default function App() {
                   {cashierDebtCount > 0 && <b>{cashierDebtCount}</b>}
                 </button>
                 <button onClick={() => lastReceipt ? setReceipt(lastReceipt) : setStatus("No receipt to reprint yet.")} title="Reprint receipt"><FileText size={18} /></button>
+                <button type="button" aria-label="Clear cache" title="Clear cache and refresh from cloud" disabled={clearingCache} onClick={clearDeviceCache}><RefreshCw size={18} /></button>
                 <button className="mini-logout" onClick={() => handleLogout()} title="Logout"><LogOut size={18} /></button>
               </div>
             </>
@@ -1915,6 +1948,9 @@ export default function App() {
                 <button className="rail-update-pill" onClick={restartForUpdate}>Update</button>
               )}
             </div>
+            <button type="button" className="rail-logout-small" disabled={clearingCache} onClick={clearDeviceCache}>
+              <RefreshCw size={15} />{clearingCache ? "Clearing…" : "Clear cache"}
+            </button>
             <button className="rail-logout-small" onClick={() => handleLogout()}><LogOut size={15} />Logout</button>
           </footer>
           </>
