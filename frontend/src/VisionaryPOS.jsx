@@ -14698,7 +14698,7 @@ function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, o
       </div>
 
       {lockedSession ? (
-        <div className="alert" style={{ marginBottom: 14 }}><AlertTriangle /> <div><b>Quick inventory is locked.</b><div>{lockedSession.code} is already {lockedSession.status} for {bname}. Started on {stockCountSessionDevice(lockedSession)}. Finish or cancel that formal count first.</div></div></div>
+        <div className="alert" style={{ marginBottom: 14 }}><AlertCircle /> <div><b>Quick inventory is locked.</b><div>{lockedSession.code} is already {lockedSession.status} for {bname}. Started on {stockCountSessionDevice(lockedSession)}. Finish or cancel that formal count first.</div></div></div>
       ) : (
         <div className="notice" style={{ marginBottom: 14, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
           <span>{draft ? <>Started on <b>{stockCountSessionDevice(draft)}</b> · {selectedRows.length} products counted. Progress saves automatically.</> : "Counts are saved automatically after you enter the first product."}</span>
