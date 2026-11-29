@@ -5823,6 +5823,34 @@ body{overscroll-behavior:none}
 .tablewrap{overflow-x:auto}
 .tblscroll{max-height:calc(100dvh - 340px);overflow:auto;border:1px solid var(--border-soft);border-radius:14px}
 .tblscroll.lg{max-height:calc(100dvh - 230px)}
+.stock-control .stock-metrics{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:0;margin:0 0 10px;border:1px solid var(--border-soft);border-radius:12px;background:var(--surface)}
+.stock-control .stock-metrics :is(.ctile,.stat){display:block;min-height:0;min-width:0;padding:7px 10px;border:0;border-radius:0;background:transparent}
+.stock-control .stock-metrics :is(.ctile,.stat)+:is(.ctile,.stat){border-left:1px solid var(--border-soft)}
+.stock-metrics .ctile .ic{display:none}
+.stock-metrics :is(.cl,.sl,.cs){font-size:11px;line-height:1.25;letter-spacing:normal}
+.stock-metrics :is(.cv,.sv){font-size:15px;line-height:1.25;overflow-wrap:anywhere}
+.stock-control .stock-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:8px}
+.stock-toolbar .possearch{flex:1 1 240px;min-width:0}
+.stock-tools{position:relative}
+.stock-tools summary{cursor:pointer;list-style:none}
+.stock-tools summary::-webkit-details-marker{display:none}
+.stock-tools-actions{position:absolute;right:0;top:calc(100% + 4px);z-index:10;display:grid;gap:4px;min-width:max-content;padding:6px;background:var(--surface);border:1px solid var(--border-soft);border-radius:10px;box-shadow:0 8px 20px rgba(9,20,33,.12)}
+.stock-tools-actions .btn{justify-content:flex-start}
+.stock-control .stock-count-panel{padding:10px}
+.stock-control .stock-count-heading{margin:0 0 8px}
+.stock-control .stock-count-table .tbl th:first-child{width:39%}
+.stock-control .quick-count-list th:first-child{width:42%}
+@media(max-width:640px){
+  .stock-control .stock-metrics{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .stock-control .stock-metrics :is(.ctile,.stat){padding:5px 7px}
+  .stock-control .stock-metrics :is(.ctile,.stat):nth-child(4){border-left:0}
+  .stock-control .stock-metrics :is(.ctile,.stat):nth-child(n+4){border-top:1px solid var(--border-soft)}
+  .stock-control .stock-toolbar .possearch{flex-basis:100%;order:1}
+  .stock-tools[open]{flex-basis:100%}
+  .stock-tools-actions{position:static;margin-top:4px;min-width:0;box-shadow:none}
+  .stock-control .stock-count-panel{padding:7px}
+  .stock-control .stock-count-heading{gap:6px}
+}
 .stock-count-table{margin-top:12px;border:1px solid var(--border-soft);border-radius:14px;touch-action:pan-x pan-y}
 .stock-count-table .tbl{width:100%;min-width:660px;table-layout:fixed}
 .stock-count-table th:first-child{width:32%}
@@ -14119,7 +14147,7 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow }) {
   }
 
   return (
-    <div>
+    <div className="stock-control">
       <PageHead title="Stock" sub={"Locked stock count sessions & levels - " + bname} />
       <WorkspaceQuickNav label="Inventory" onNavigate={onNavigate} items={[
         { id: "products", label: "Catalog", icon: Tag },
@@ -14127,20 +14155,27 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow }) {
         { id: "borrowing", label: "Transfers", icon: ArrowLeftRight },
         { id: "pricing", label: "Pricing", icon: Tags },
       ]} />
-      <div className="ptools">
+      <div className="ptools stock-toolbar">
         <select className="select" style={{ width: 180 }} value={bId} onChange={(e) => { setBId(e.target.value); setCountPage(0); setReport(null); setTemplateOpen(false); setTemplateSelectedIds([]); }}>
           {data.branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
         </select>
         <div className="possearch"><Search /><input placeholder="Search product name, SKU, or barcode..." value={q} onChange={(e) => { setQ(e.target.value); setCountPage(0); }} /></div>
         <button className="btn sm btn-primary" onClick={() => setInventoryMode("quick")}><ClipboardCheck /> Quick inventory</button>
-        <button className="btn sm btn-ghost" disabled={!!session} onClick={openCorrection} title={session ? "Finish or cancel the active stock count first" : "Correct a wrongly entered stock quantity"}><Wrench /> Correct stock</button>
         <button className={"btn sm " + (scannerOn ? "btn-primary" : "btn-ghost")} onClick={() => setScannerOn((v) => !v)}><Barcode /> USB scanner</button>
         <button className="btn sm btn-ghost" disabled={session?.status !== "open"} onClick={() => setCameraOpen(true)}><Camera /> Camera scan</button>
-        <button className="btn sm btn-ghost" onClick={openLoss}><TrendingDown /> Record loss / damage</button>
-        <button className="btn sm btn-ghost" onClick={openStockTemplate}><Download /> Stock template</button>
+        <details className="stock-tools">
+          <summary className="btn sm btn-ghost">Stock tools <ChevronDown /></summary>
+          <div className="stock-tools-actions" onClick={(event) => {
+            if (event.target.closest("button:enabled")) event.currentTarget.closest("details").open = false;
+          }}>
+            <button className="btn sm btn-ghost" disabled={!!session} onClick={openCorrection} title={session ? "Finish or cancel the active stock count first" : "Correct a wrongly entered stock quantity"}><Wrench /> Correct stock</button>
+            <button className="btn sm btn-ghost" onClick={openLoss}><TrendingDown /> Record loss / damage</button>
+            <button className="btn sm btn-ghost" onClick={openStockTemplate}><Download /> Stock template</button>
+          </div>
+        </details>
       </div>
       {scanMsg && <div className="notice" style={{ marginBottom: 12 }}>{scanMsg} <button className="linknum" onClick={() => setScanMsg("")} style={{ marginLeft: 8 }}>dismiss</button></div>}
-      <div className="cashtiles" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(175px, 1fr))", marginBottom: 16 }}>
+      <div className="stock-metrics">
         <div className="ctile"><div className="ic"><Boxes /></div><div><div className="cl">Total products</div><div className="cv">{totalProducts}</div></div></div>
         <div className="ctile"><div className="ic"><Package /></div><div><div className="cl">Live units</div><div className="cv">{totalUnits}</div></div></div>
         <div className="ctile"><div className="ic"><Wallet /></div><div><div className="cl">Stock value</div><div className="cv">{fmt(stockValue, cur)}</div></div></div>
@@ -14149,14 +14184,14 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow }) {
       </div>
 
       {!session && quickDraft ? (
-        <div className="panel fade" style={{ padding: 22 }}>
+        <div className="panel fade stock-count-panel">
           <div className="page-h">
             <div><div className="title">Quick inventory in progress</div><div className="sub">Started on {stockCountSessionDevice(quickDraft)}</div></div>
             <button className="btn btn-primary" onClick={() => setInventoryMode("quick")}>Resume quick inventory</button>
           </div>
         </div>
       ) : !session ? (
-        <div className="panel fade" style={{ padding: 22 }}>
+        <div className="panel fade stock-count-panel">
           <div className="page-h" style={{ marginBottom: 10 }}>
             <div><div className="title" style={{ fontSize: 20 }}>No active stock count</div><div className="sub">Starting a count locks {bname} to one resumable session. Expected quantities are frozen at start.</div></div>
             <button className="btn btn-primary" onClick={startSession}><ClipboardCheck /> Start stock count</button>
@@ -14164,8 +14199,8 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow }) {
           <div className="notice">Sales can continue during a count. On commit, VisionPOS reconciles counted stock against sales made after the snapshot.</div>
         </div>
       ) : (
-        <div className="panel fade" style={{ padding: 18 }}>
-          <div className="page-h" style={{ marginBottom: 12 }}>
+        <div className="panel fade stock-count-panel">
+          <div className="page-h stock-count-heading">
             <div>
               <div className="title" style={{ fontSize: 19 }}>{session.code} <span className={"ist " + (session.status === "open" ? "paid" : "open")}>{session.status}</span></div>
               <div className="sub">Started by {session.startedBy || "Unknown"} · {dt(session.startedAt)} · {bname}</div>
@@ -14177,7 +14212,7 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow }) {
               <button className="btn xs btn-ghost" onClick={() => setSessionStatus("cancelled")}><X /> Cancel</button>
             </div>
           </div>
-          <div className="stats" style={{ marginBottom: 12 }}>
+          <div className="stock-metrics">
             <div className="stat"><div className="sl">Progress</div><div className="sv">{progress.counted}/{progress.total}</div></div>
             <div className="stat"><div className="sl">Variances</div><div className={"sv" + (varianceRows.length ? " warn" : "")}>{varianceRows.length}</div></div>
             <div className="stat"><div className="sl">Sales during count</div><div className={"sv" + (salesDuringCount ? " warn" : "")}>{salesDuringCount}</div></div>
@@ -14685,9 +14720,9 @@ function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, o
   };
 
   return (
-    <div>
+    <div className="stock-control">
       <PageHead title="Quick inventory" sub={"Count selected products only - " + bname} />
-      <div className="ptools">
+      <div className="ptools stock-toolbar">
         <button className="btn sm btn-ghost" onClick={() => onBack(bId)}><ArrowLeft /> Full stock count</button>
         <select className="select" style={{ width: 180 }} value={bId} onChange={(e) => changeBranch(e.target.value)}>
           {data.branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
@@ -14707,7 +14742,7 @@ function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, o
       )}
       {message && <div className="notice" style={{ marginBottom: 14 }}>{message} <button className="linknum" onClick={() => setMessage("")} style={{ marginLeft: 8 }}>dismiss</button></div>}
 
-      <div className="cashtiles" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(175px, 1fr))", marginBottom: 16 }}>
+      <div className="stock-metrics">
         <div className="ctile"><div className="ic"><ClipboardCheck /></div><div><div className="cl">Selected products</div><div className="cv">{selectedRows.length}</div></div></div>
         <div className="ctile"><div className="ic"><Package /></div><div><div className="cl">Current units</div><div className="cv">{currentUnits}</div></div></div>
         <div className="ctile"><div className="ic"><Boxes /></div><div><div className="cl">Counted units</div><div className="cv">{countedUnits}</div></div></div>
@@ -14715,13 +14750,13 @@ function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, o
         <div className={"ctile" + (varianceUnits !== 0 ? " warn" : "")}><div className="ic"><TrendingDown /></div><div><div className="cl">Net difference</div><div className="cv">{varianceUnits > 0 ? "+" : ""}{varianceUnits}</div><div className="cs">{adjustmentCount} adjustment{adjustmentCount === 1 ? "" : "s"}</div></div></div>
       </div>
 
-      <div className="panel fade" style={{ padding: 0, overflow: "hidden" }}>
-        <div className="page-h" style={{ padding: "16px 18px", margin: 0 }}>
+      <div className="panel fade stock-count-panel">
+        <div className="page-h stock-count-heading">
           <div><div className="title" style={{ fontSize: 18 }}>Selected product counts</div><div className="sub">Search to find a product, then enter the physical quantity on hand.</div></div>
           <button className="btn sm btn-primary" disabled={!!lockedSession || !selectedRows.length} onClick={applyCounts}><Check /> Apply selected counts</button>
         </div>
         {externalLoanUnits > 0 && <div className="notice" style={{ margin: "0 18px 12px" }}><ArrowLeftRight /> Products with outside shops are shown separately below and are not counted as cashier shortages.</div>}
-        <div className="tablewrap mobile-count-list">
+        <div className="tablewrap mobile-count-list quick-count-list">
           <table className="table">
             <thead><tr><th>Product</th><th>Current</th><th>With shops</th><th style={{ width: 170 }}>Physical count</th><th>Difference</th><th style={{ width: 70 }}></th></tr></thead>
             <tbody>
