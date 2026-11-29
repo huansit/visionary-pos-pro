@@ -7258,7 +7258,6 @@ export default function VisionPOS() {
   const [online, setOnline] = useState(typeof navigator !== "undefined" ? navigator.onLine : true);
   const [syncing, setSyncing] = useState(false);
   const [restoringWorkspace, setRestoringWorkspace] = useState(false);
-  const [workspaceSnapshotComplete, setWorkspaceSnapshotComplete] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [maintenance, setMaintenance] = useState(null);
   const [environmentInfo, setEnvironmentInfo] = useState(null);
@@ -7306,15 +7305,15 @@ export default function VisionPOS() {
     selectAdminBranch(fallbackId);
   }, [data?.branches, data?.settings?.activeBranchId, session?.branchId, adminBranchId]); // eslint-disable-line
   useEffect(() => { (async () => {
-    const hasRegisteredTerminal = await hasDesktopTerminalAuth();
+    const [hasRegisteredTerminal, env, storedSession] = await Promise.all([
+      hasDesktopTerminalAuth(),
+      environmentPublic().catch(() => null),
+      loadSessionState(),
+    ]);
     setTerminalLoginAvailable(hasRegisteredTerminal);
+    if (env) setEnvironmentInfo(env);
     const resetToken = (() => { try { return new URLSearchParams(window.location.search).get("resetToken") || ""; } catch (_) { return ""; } })();
-    let env = null;
-    try {
-      env = await environmentPublic();
-      setEnvironmentInfo(env);
-    } catch (_) {}
-    let savedSession = await loadSessionState();
+    let savedSession = storedSession;
     const restoredAt = now();
     const savedActivityAt = Math.min(restoredAt, Number(savedSession?.lastActivityAt || savedSession?.ts || 0));
     if (savedSession?.sessionToken && (!savedActivityAt || restoredAt - savedActivityAt >= AUTO_LOGOUT_MS)) {
@@ -7361,26 +7360,22 @@ export default function VisionPOS() {
       }
     }
     if (refreshRestoredWorkspace) {
-      setWorkspaceSnapshotComplete(false);
       setRestoringWorkspace(true);
     }
     setData(loaded);
     if (refreshRestoredWorkspace) {
-      let snapshotLoaded = false;
+      syncInFlightRef.current = true;
       try {
         const refreshed = await cloudSnapshotData(loaded, { source: "session-restore" });
         if (refreshed?.status?.error) throw new Error(refreshed.status.error);
         setData(refreshed.data);
-        snapshotLoaded = true;
-        setWorkspaceSnapshotComplete(true);
-        await new Promise((resolve) => setTimeout(resolve, 320));
+        setRestoringWorkspace(false);
       } catch (error) {
         // Do not open a possibly stale workspace after a failed cloud read.
         // The recovery panel gives the user a clear retry path instead.
         setData((current) => current ? { ...current, _sync: { ...(current._sync || {}), error: String(error?.message || "cloud_snapshot_failed") } } : current);
       } finally {
-        setWorkspaceSnapshotComplete(false);
-        if (snapshotLoaded) setRestoringWorkspace(false);
+        syncInFlightRef.current = false;
       }
     }
   })(); }, []);
@@ -7584,11 +7579,9 @@ export default function VisionPOS() {
     }
   };
   const recoverCloudData = async ({ workspace = false } = {}) => {
-    if (!navigator.onLine || !dataRef.current) return;
-    if (workspace) {
-      setWorkspaceSnapshotComplete(false);
-      setRestoringWorkspace(true);
-    }
+    if (!navigator.onLine || syncInFlightRef.current || !dataRef.current) return;
+    syncInFlightRef.current = true;
+    if (workspace) setRestoringWorkspace(true);
     setSyncing(true);
     try {
       const recovered = await cloudSnapshotData({ ...dataRef.current, _sync: await syncStatus() }, { source: "workspace-recovery" });
@@ -7598,17 +7591,14 @@ export default function VisionPOS() {
         return;
       }
       setData(recovered.data);
-      if (workspace) {
-        setWorkspaceSnapshotComplete(true);
-        await new Promise((resolve) => setTimeout(resolve, 320));
-        setRestoringWorkspace(false);
-        setWorkspaceSnapshotComplete(false);
-      }
+      if (recoveryError) return null;
+      if (workspace) setRestoringWorkspace(false);
       return recovered.data;
     } catch (error) {
       setData((cur) => cur ? { ...cur, _sync: { ...(cur._sync || {}), error: error.message } } : cur);
       return null;
     } finally {
+      syncInFlightRef.current = false;
       setSyncing(false);
     }
   };
@@ -7806,7 +7796,6 @@ export default function VisionPOS() {
       {view === "pin" && terminalLoginAvailable && <PinScreen employees={data.employees} branchId={data.settings.activeBranchId} onAdmin={() => setView("adminLogin")} onSuccess={(e) => signInSession("register", e)} />}
       {(view === "adminLogin" || (view === "pin" && !terminalLoginAvailable)) && <AdminLogin onBack={terminalLoginAvailable ? () => setView("pin") : null} onSignedIn={(emp) => {
         setRestoringWorkspace(true);
-        setWorkspaceSnapshotComplete(false);
         signInSession("admin", emp || null);
         if (emp?.branchId) selectAdminBranch(emp.branchId);
         setTimeout(async () => {
@@ -7864,7 +7853,7 @@ export default function VisionPOS() {
               : <Register key={session.id + ":" + cashierBranch.id} data={data} update={update} online={online} employee={session} branch={cashierBranch} environmentMode={activeEnvironmentMode} />
             : <CloudDataRecovery title="Restoring cashier workspace" message="This device has a valid login, but its local branch catalog is missing. VISIONPOS is syncing from the cloud automatically; use Sync now if it takes more than a few seconds." syncError={syncError} onSync={recoverCloudData} onSignOut={signOutSession} />)}
           {view === "admin" && (restoringWorkspace
-            ? <CloudDataRecovery title="Loading current workspace" message="Your latest cloud workspace is being verified before opening." loading={!syncError} complete={workspaceSnapshotComplete} syncError={syncError} onSync={() => recoverCloudData({ workspace: true })} onSignOut={signOutSession} />
+            ? <CloudDataRecovery title="Loading current workspace" message="Your latest cloud workspace is being verified before opening." loading={!syncError} syncError={syncError} onSync={() => recoverCloudData({ workspace: true })} onSignOut={signOutSession} />
             : adminBranch
             ? <AdminWorkspace data={data} update={update} branch={adminBranch} user={session ? session.name : "VISIONPOS Admin"} role={session ? session.role : "Admin"} rights={session ? (session.rights || []) : null} sessionToken={session?.sessionToken || ""} online={online} onSyncNow={runSync} onSyncAll={syncAllCloudSessions} onCleanReset={cleanReset} maintenance={maintenance} onRefreshMaintenance={refreshMaintenance} onRunMaintenance={runMaintenance} environment={environmentInfo} onRefreshEnvironment={() => refreshEnvironment({ session: true })} deviceTheme={deviceTheme} onDeviceThemeChange={selectDeviceTheme} />
             : <CloudDataRecovery title="Restoring admin workspace" message="Your workspace will open after the latest cloud data is verified." syncError={syncError} onSync={() => recoverCloudData({ workspace: true })} onSignOut={signOutSession} />)}
