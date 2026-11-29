@@ -301,15 +301,22 @@ function activeReceiptCashOffsetTotal(receipt: Receipt) {
     .reduce((sum, offset) => sum + offset.amountCents, 0);
 }
 
+function receiptServiceHeading(receipt: Receipt) {
+  if (receipt.serviceType === "takeaway") return "TAKE AWAY";
+  if (receipt.serviceType === "dine_in") return "DINE IN";
+  return "";
+}
+
 function receiptPageHeightMm(receipt: Receipt) {
   const itemLines = receipt.items.reduce((total, item) => total + Math.max(2, Math.ceil(item.name.length / 30)), 0);
   const noteLines = receipt.note ? Math.max(1, Math.ceil(receipt.note.length / 34)) : 0;
   const offsetLines = normalizedReceiptCashOffsets(receipt).length * 4;
-  return Math.max(120, Math.min(1000, 78 + itemLines * 7 + noteLines * 6 + offsetLines * 5));
+  return Math.max(120, Math.min(1000, 78 + (receiptServiceHeading(receipt) ? 7 : 0) + itemLines * 7 + noteLines * 6 + offsetLines * 5));
 }
 
 function receiptPrintHtml(receipt: Receipt) {
   const pageHeightMm = receiptPageHeightMm(receipt);
+  const serviceHeading = receiptServiceHeading(receipt);
   const cashOffsets = normalizedReceiptCashOffsets(receipt);
   const cashOffsetRows = cashOffsets.map((offset) => {
     const reversed = offset.status === "reversed" || Boolean(offset.reversedAt);
@@ -388,11 +395,11 @@ function receiptPrintHtml(receipt: Receipt) {
 <body>
   <main class="receipt">
   <h1>${escapeHtml(receipt.branchName)}</h1>
+  ${serviceHeading ? `<p style="font-size:17px;font-weight:900;margin:3px 0 6px">${serviceHeading}</p>` : ""}
   <p>${escapeHtml(formatBusinessDateTime(receipt.ts))}</p>
   <p>Receipt: ${escapeHtml(receipt.number)}</p>
   <p>Cashier: ${escapeHtml(receipt.cashierName)}</p>
   <p>Customer: ${escapeHtml(receipt.customerName)}</p>
-  ${receipt.serviceType ? `<p>Service: ${receipt.serviceType === "takeaway" ? "Take away" : "Dine in"}</p>` : ""}
   ${receipt.note ? `<p>Note: ${escapeHtml(receipt.note)}</p>` : ""}
   <hr />
   ${lines}
@@ -465,16 +472,17 @@ function thermalCashOffsetLines(offset: MpesaOffset) {
 }
 
 function receiptPrintText(receipt: Receipt) {
+  const serviceHeading = receiptServiceHeading(receipt);
   const separator = "-".repeat(THERMAL_RECEIPT_COLUMNS);
   const cashOffsets = normalizedReceiptCashOffsets(receipt);
   return [
     thermalCenter(receipt.branchName),
+    ...(serviceHeading ? [thermalCenter(serviceHeading)] : []),
     thermalCenter(formatBusinessDateTime(receipt.ts)),
     "",
     `Receipt: ${receipt.number}`,
     `Cashier: ${receipt.cashierName}`,
     `Customer: ${receipt.customerName}`,
-    ...(receipt.serviceType ? [`Service: ${receipt.serviceType === "takeaway" ? "Take away" : "Dine in"}`] : []),
     ...(receipt.note ? [`Note: ${receipt.note}`] : []),
     separator,
     ...receipt.items.flatMap(thermalItemLines),
@@ -1650,7 +1658,7 @@ export default function App() {
           </button>
           <button type="button" className="service-takeaway" onClick={() => setServiceType("takeaway")}>
             <strong>Take away</strong>
-            <small>Sipcity prices</small>
+            <small>Takeaway prices</small>
           </button>
         </div>
         <button type="button" className="service-sign-out" onClick={() => { void handleLogout(); }}>Sign out</button>
@@ -4811,10 +4819,10 @@ function ReceiptPreview({ receipt, onClose }: { receipt: Receipt; onClose: () =>
         </div>
         <div className="receipt" id="receipt-print">
           <h2>{receipt.branchName}</h2>
+          {receiptServiceHeading(receipt) && <p><strong>{receiptServiceHeading(receipt)}</strong></p>}
           <p>{formatBusinessDateTime(receipt.ts)}</p>
           <p>Receipt: {receipt.number}</p>
           <p>Cashier: {receipt.cashierName}</p>
-          {receipt.serviceType && <p>Service: <strong>{receipt.serviceType === "takeaway" ? "Take away" : "Dine in"}</strong></p>}
           <p>Customer: {receipt.customerName}</p>
           {receipt.note && <p>Note: {receipt.note}</p>}
           <hr />

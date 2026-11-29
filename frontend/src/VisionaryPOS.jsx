@@ -5992,7 +5992,12 @@ body{overscroll-behavior:none}
 .invoice-active-period-range small{color:var(--muted-2);font-size:8.5px;font-weight:800;text-transform:uppercase}
 .invoice-active-period-range b{overflow:hidden;text-overflow:ellipsis;font-family:var(--font-mono);font-size:10.5px;white-space:nowrap}
 .invoice-filter-toolbar{display:contents}
-.invoice-primary-filters{display:grid;grid-template-columns:minmax(260px,1fr) minmax(170px,230px) minmax(170px,230px);gap:8px;margin-bottom:8px}
+.invoice-primary-filters .invoice-service-filter{display:block;min-width:0}
+.invoice-service-filter .select{width:100%;min-width:0}
+.invoice-service-filter>span{font-size:11px;color:var(--muted)}
+.invoice-ref .invoice-service-badge,.invoice-mobile-reference .invoice-service-badge{display:inline-block;width:max-content;max-width:100%;padding:2px 6px;border-radius:6px;font-size:11px;font-weight:750;color:#176347;background:#e9f8ef}
+.invoice-ref .invoice-service-badge.takeaway,.invoice-mobile-reference .invoice-service-badge.takeaway{color:#8b3812;background:#fff1e7}
+.invoice-primary-filters{display:grid;grid-template-columns:minmax(240px,1fr) repeat(3,minmax(135px,200px));gap:8px;margin-bottom:8px}
 .invoice-primary-filters label{display:grid;gap:3px;min-width:0}
 .invoice-primary-filters label>span{color:var(--muted-2);font-size:9px;font-weight:750;text-transform:uppercase}
 .invoice-primary-filters .select{width:100%;height:38px;min-width:0}
@@ -6132,7 +6137,7 @@ body{overscroll-behavior:none}
   .invoice-list-active .invoice-compact-summary>div:last-child{border-right:0}
   .invoice-list-active .invoice-compact-summary .invoice-mpesa-total{padding-left:12px;border-left:0}
   .invoice-list-active .invoice-filter-toolbar{display:block;padding:7px 9px;margin-bottom:7px;border:1px solid var(--border-soft);border-radius:7px;background:var(--surface)}
-  .invoice-list-active .invoice-primary-filters{grid-template-columns:minmax(320px,1fr) minmax(170px,210px) minmax(170px,210px);gap:7px;padding:0;margin:0 0 6px;border:0;background:transparent}
+  .invoice-list-active .invoice-primary-filters{grid-template-columns:minmax(220px,1fr) repeat(3,minmax(135px,190px));gap:7px;padding:0;margin:0 0 6px;border:0;background:transparent}
   .invoice-list-active .invoice-primary-filters .input,
   .invoice-list-active .invoice-primary-filters .select{height:36px;min-height:36px}
   .invoice-list-active .invoice-filter-panel{display:grid;grid-template-columns:minmax(0,1fr) 145px auto;gap:7px;align-items:end;padding:0;margin:0;border:0;background:transparent}
@@ -9034,7 +9039,7 @@ function Register({ data, update, online, employee, branch, environmentMode = "t
   if (choosingService) {
     return <section className="cashier-service-picker">
       <div className="addpanel">
-        <PageHead title="Choose sale service" sub="Dine in uses Cape Town prices. Take away uses Sipcity prices." />
+        <PageHead title="Choose sale service" sub="Dine in uses Cape Town prices. Take away uses Takeaway prices." />
         <div className="grid2">
           <button type="button" className="btn btn-primary" onClick={() => setServiceType("dine_in")}>Dine in</button>
           <button type="button" className="btn btn-primary" onClick={() => setServiceType("takeaway")}>Take away</button>
@@ -9511,15 +9516,16 @@ function cashDepositAuditPrintHtml(inv, cur) {
 function invoiceReceiptPrintHtml(receipts, cur) {
   const sections = receipts.map(({ inv, store }, index) => {
     const items = normalizedReceiptItems(inv);
+    const serviceHeading = invoiceServiceLabel(inv).toUpperCase();
     const itemRows = items.map((item) => `<div class="line"><strong>${escapeReceiptHtml(item.name)}${item.voided ? " — VOIDED" : ""}</strong><div class="line-detail"><span>${escapeReceiptHtml(item.voided ? `${item.originalQty} x ${fmt(item.priceCents, cur)}${item.qty > 0 ? ` (${item.qty} remaining)` : ""}` : `${item.qty} x ${fmt(item.priceCents, cur)}`)}</span><b>${escapeReceiptHtml(fmt(item.totalCents, cur))}</b></div></div>`).join("");
-    return `<main class="receipt receipt-${index}"><h1>${escapeReceiptHtml(store)}</h1><p>${escapeReceiptHtml(formatBusinessDateTime(inv.ts))}</p><p>Receipt: ${escapeReceiptHtml(inv.number || inv.receiptNo)}</p><p>Cashier: ${escapeReceiptHtml(invoiceCashierName(inv))}</p>${inv.serviceType ? `<p><strong>Service: ${inv.serviceType === "takeaway" ? "Take away" : "Dine in"}</strong></p>` : ""}<p>Customer: ${escapeReceiptHtml(inv.customerName || "Walk-in")}</p>${inv.note ? `<p>Note: ${escapeReceiptHtml(inv.note)}</p>` : ""}<hr/>${itemRows || '<div class="line"><strong>No items recorded</strong></div>'}<hr/><div class="total"><span>Total</span><b>${escapeReceiptHtml(fmt(inv.totalCents, cur))}</b></div><p>${escapeReceiptHtml(invoiceReceiptStatus(inv, cur))}</p>${cashDepositAuditPrintHtml(inv, cur)}<p>Thank you.</p></main>`;
+    return `<main class="receipt receipt-${index}"><h1>${escapeReceiptHtml(store)}</h1>${serviceHeading ? `<p class="receipt-service">${serviceHeading}</p>` : ""}<p>${escapeReceiptHtml(formatBusinessDateTime(inv.ts))}</p><p>Receipt: ${escapeReceiptHtml(inv.number || inv.receiptNo)}</p><p>Cashier: ${escapeReceiptHtml(invoiceCashierName(inv))}</p><p>Customer: ${escapeReceiptHtml(inv.customerName || "Walk-in")}</p>${inv.note ? `<p>Note: ${escapeReceiptHtml(inv.note)}</p>` : ""}<hr/>${itemRows || '<div class="line"><strong>No items recorded</strong></div>'}<hr/><div class="total"><span>Total</span><b>${escapeReceiptHtml(fmt(inv.totalCents, cur))}</b></div><p>${escapeReceiptHtml(invoiceReceiptStatus(inv, cur))}</p>${cashDepositAuditPrintHtml(inv, cur)}<p>Thank you.</p></main>`;
   }).join("");
   return `<!doctype html><html><head><meta charset="utf-8"/><title>Invoice receipts</title><style id="receipt-page-rules"></style><style>
 *{box-sizing:border-box}html,body{margin:0;width:80mm;background:#fff;color:#000}body{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;line-height:1.35;overflow-wrap:anywhere;writing-mode:horizontal-tb}
 .receipt{width:80mm;min-height:1px;padding:3mm 4mm;break-after:page;page-break-after:always}.receipt:last-child{break-after:auto;page-break-after:auto}
 ${receipts.map((_, index) => `.receipt-${index}{page:receipt-${index}}`).join("")}
 h1{margin:0 0 6px;text-align:center;font-size:20px;line-height:1.15;font-weight:900}p{margin:2px 0;text-align:center}hr{border:0;border-top:1px dashed #000;margin:7px 0}.line{display:block;padding:3px 0;break-inside:avoid;page-break-inside:avoid}.line strong{display:block;font-weight:700}.line-detail,.total{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:3mm}.line-detail{margin-top:1px}.line-detail span{min-width:0}.line-detail b,.total b{white-space:nowrap;text-align:right}.total{margin-top:2px;font-size:18px;line-height:1.2;font-weight:900}
-.cash-audit{margin:8px 0;padding:6px 0;border-top:1px dashed #000;border-bottom:1px dashed #000}.audit-total,.audit-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3mm;align-items:start}.audit-total{font-weight:900;margin-bottom:4px}.audit-row{padding:3px 0;border-top:1px dotted #777}.audit-row>div{display:grid;gap:1px}.audit-row small{font-size:9px}.audit-row strong{white-space:nowrap}.audit-row.reversed{text-decoration:line-through}@media print{html,body{width:80mm}body{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
+.receipt-service{font-size:16px;font-weight:900;margin:3px 0 6px}.cash-audit{margin:8px 0;padding:6px 0;border-top:1px dashed #000;border-bottom:1px dashed #000}.audit-total,.audit-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3mm;align-items:start}.audit-total{font-weight:900;margin-bottom:4px}.audit-row{padding:3px 0;border-top:1px dotted #777}.audit-row>div{display:grid;gap:1px}.audit-row small{font-size:9px}.audit-row strong{white-space:nowrap}.audit-row.reversed{text-decoration:line-through}@media print{html,body{width:80mm}body{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
 </style></head><body>${sections}</body></html>`;
 }
 function printInvoiceReceipts(receipts, cur) {
@@ -9570,7 +9576,7 @@ function InvoiceReceipt({ inv, cur, store, onClose }) {
           <div className="rc-s">{formatBusinessDateTime(inv.ts)}</div>
           <div className="rc-s">Receipt: {inv.number || inv.receiptNo}</div>
           <div className="rc-s">Cashier: {invoiceCashierName(inv)}</div>
-          {inv.serviceType && <div className="rc-s">Service: {inv.serviceType === "takeaway" ? "Take away" : "Dine in"}</div>}
+          {invoiceServiceLabel(inv) && <div className="rc-s"><strong>{invoiceServiceLabel(inv).toUpperCase()}</strong></div>}
           <div className="rc-s">Customer: {inv.customerName || "Walk-in"}</div>
           {inv.note && <div className="rc-s">Note: {inv.note}</div>}
           <div style={{ borderTop: "1px dashed var(--text)", borderBottom: "1px dashed var(--text)", margin: "8px 0", padding: "6px 0" }}>
@@ -10203,6 +10209,7 @@ function InvoicesTab({ data, update, branch, user, initialCashier = "all", initi
   const [workspaceView, setWorkspaceView] = useState("invoices");
   const [closeSort, setCloseSort] = useState("newest");
   const [cashierFilter, setCashierFilter] = useState(initialCashier);
+  const [serviceFilter, setServiceFilter] = useState("all");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [businessDayFilter, setBusinessDayFilter] = useState("current");
@@ -10396,6 +10403,7 @@ function InvoicesTab({ data, update, branch, user, initialCashier = "all", initi
       return invOutstanding(i) <= 0;
     })
     .filter((i) => cashierFilter === "all" || invoiceCashierName(i) === cashierFilter)
+    .filter((i) => serviceFilter === "all" || (invoiceServiceLabel(i) ? i.serviceType : "unspecified") === serviceFilter)
     .filter((i) => {
       if (!needle) return true;
       const invoiceMatch = [i.customerName, i.customerPhone, i.phone, i.number, i.receiptNo, invoiceCashierName(i)]
@@ -10407,7 +10415,7 @@ function InvoicesTab({ data, update, branch, user, initialCashier = "all", initi
     .sort((a, b) => sortMode === "oldest" ? (a.ts || 0) - (b.ts || 0) : (b.ts || 0) - (a.ts || 0));
   useEffect(() => {
     setVisibleInvoiceCount(40);
-  }, [branch.id, filter, query, cashierFilter, sortMode, businessDayFilter, dateFrom, dateTo]);
+  }, [branch.id, filter, query, cashierFilter, serviceFilter, sortMode, businessDayFilter, dateFrom, dateTo]);
   const visibleInvoices = filtered.slice(0, visibleInvoiceCount);
   const hasMoreInvoices = visibleInvoices.length < filtered.length;
   const filteredBalanceDue = filtered.reduce(
@@ -10545,6 +10553,7 @@ function InvoicesTab({ data, update, branch, user, initialCashier = "all", initi
     query.trim(),
     filter !== "open",
     cashierFilter !== "all",
+    serviceFilter !== "all",
     sortMode !== "oldest",
     hasCustomDateRange || businessDayFilter !== "current",
   ].filter(Boolean).length;
@@ -10645,6 +10654,12 @@ function InvoicesTab({ data, update, branch, user, initialCashier = "all", initi
             <option value="all">All cashiers</option>
             {cashierNames.map((name) => <option key={name} value={name}>{name}</option>)}
           </select></label>
+          <label className="invoice-service-filter"><span>Service</span><select className="select" value={serviceFilter} onChange={(event) => setServiceFilter(event.target.value)} aria-label="Filter invoices by service">
+            <option value="all">All services</option>
+            <option value="dine_in">Dine in</option>
+            <option value="takeaway">Take away</option>
+            <option value="unspecified">Service not recorded</option>
+          </select></label>
         </div>
 
         <button type="button" className="invoice-mobile-filter-toggle" aria-expanded={mobileFiltersOpen} onClick={() => setMobileFiltersOpen((value) => !value)}>
@@ -10673,7 +10688,7 @@ function InvoicesTab({ data, update, branch, user, initialCashier = "all", initi
         <div className="invoice-filter-grid simple">
           <label className="invoice-sort-filter"><span>Sort</span><select className="select" value={sortMode} onChange={(e) => setSortMode(e.target.value)} aria-label="Sort invoices"><option value="oldest">Oldest first</option><option value="newest">Newest first</option></select></label>
         </div>
-        {activeInvoiceFilterCount > 0 ? <button type="button" className="btn sm btn-ghost invoice-filter-clear" onClick={() => { setQuery(""); setFilter("all"); setCashierFilter("all"); setSortMode("oldest"); setBusinessDayFilter("current"); setDateFrom(""); setDateTo(""); setMobileFiltersOpen(false); }}><X /> Clear filters</button> : null}
+        {activeInvoiceFilterCount > 0 ? <button type="button" className="btn sm btn-ghost invoice-filter-clear" onClick={() => { setQuery(""); setFilter("all"); setCashierFilter("all"); setServiceFilter("all"); setSortMode("oldest"); setBusinessDayFilter("current"); setDateFrom(""); setDateTo(""); setMobileFiltersOpen(false); }}><X /> Clear filters</button> : null}
         </div>
         </div>
 
@@ -12018,6 +12033,17 @@ function EndOfDayModal({ data, update, branch, user, doc, onClose }) {
     </div>
   );
 }
+function invoiceServiceLabel(invoice) {
+  if (invoice.serviceType === "dine_in") return "Dine in";
+  if (invoice.serviceType === "takeaway") return "Take away";
+  return "";
+}
+
+function InvoiceServiceBadge({ invoice }) {
+  const label = invoiceServiceLabel(invoice);
+  return label ? <span className={"invoice-service-badge " + invoice.serviceType}>{label}</span> : null;
+}
+
 function InvoiceRow({ inv, products, cur, voidInfo, selected, onToggle, onOpen, onSettle }) {
   const status = invStatus(inv);
   const out = voidInfo?.status === "approved" ? 0 : invOutstanding(inv);
@@ -12031,7 +12057,7 @@ function InvoiceRow({ inv, products, cur, voidInfo, selected, onToggle, onOpen, 
   return (
     <tr className="clickable" onClick={onOpen}>
       <td onClick={(event) => event.stopPropagation()}><input type="checkbox" aria-label={`Select invoice ${inv.number || inv.receiptNo}`} checked={selected} onChange={onToggle} /></td>
-      <td><div className="invoice-ref"><b className="innum">{inv.number || inv.receiptNo}{inv.trackingNote ? <span className="noteflag" title={inv.trackingNote}>*</span> : null}</b><span>{dt(inv.ts)} - {age === 0 ? "today" : age + "d old"}</span></div></td>
+      <td><div className="invoice-ref"><b className="innum">{inv.number || inv.receiptNo}{inv.trackingNote ? <span className="noteflag" title={inv.trackingNote}>*</span> : null}</b><span>{dt(inv.ts)} - {age === 0 ? "today" : age + "d old"}</span><InvoiceServiceBadge invoice={inv} /></div></td>
       <td><div className="invoice-customer"><b>{inv.customerName || "Walk-in"}</b><span title={products || "No product details"}>{products || "No product details"}</span></div></td>
       <td><div className="nm">{invoiceCashierName(inv) || "Unknown cashier"}</div></td>
       <td className="amt">{fmt(Number(inv.totalCents || 0), cur)}</td>
@@ -12061,7 +12087,7 @@ function InvoiceMobileCard({ inv, products, cur, voidInfo, selected, onToggle, o
         <label className="invoice-mobile-select" onClick={(event) => event.stopPropagation()}>
           <input type="checkbox" aria-label={`Select invoice ${inv.number || inv.receiptNo}`} checked={selected} onChange={onToggle} />
         </label>
-        <div className="invoice-mobile-reference"><b>{inv.number || inv.receiptNo}{inv.trackingNote ? <span className="noteflag" title={inv.trackingNote}>*</span> : null}</b><span>{dt(inv.ts)} - {age === 0 ? "today" : `${age}d old`}</span></div>
+        <div className="invoice-mobile-reference"><b>{inv.number || inv.receiptNo}{inv.trackingNote ? <span className="noteflag" title={inv.trackingNote}>*</span> : null}</b><span>{dt(inv.ts)} - {age === 0 ? "today" : `${age}d old`}</span><InvoiceServiceBadge invoice={inv} /></div>
         <div className="invoice-mobile-state">
           {showStatus ? <span className={"ist " + displayClass}>{displayStatus}</span> : null}
           <span className="invoice-mobile-open" aria-label="View invoice details" title="View invoice details"><Eye /></span>
@@ -19435,7 +19461,7 @@ function ReportsTab({ data, initialTab, onOpenCashierCredit }) {
         )}
         <div><label className="label">Branch</label>
           <select className="select" style={{ width: 170 }} value={rb} onChange={(e) => setRb(e.target.value)}>
-            <option value="all">All branches</option>{data.branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}</select></div>
+            <option value="all">All branches</option>{data.branches.filter((branch) => branch.id !== "b_sip").map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}</select></div>
         <div className="expbtns">
           <button className="btn xs btn-ghost" onClick={() => doExport("preview")}><FileText /> Preview</button>
           <button className="btn xs btn-ghost" onClick={() => doExport("print")}><Printer /> Print</button>
