@@ -2179,13 +2179,13 @@ function diffToSyncEvents(prev, next) {
   if (!prev || !next) return [];
   const events = [];
   for (const collection of SYNC_ARRAYS) {
-    if (AUTH_SYNC_COLLECTIONS.has(collection)) continue;
+    if (AUTH_SYNC_COLLECTIONS.has(collection) || prev[collection] === next[collection]) continue;
     const type = SYNC_APPEND.get(collection) || SYNC_MUTABLE.get(collection);
     const before = new Map((prev[collection] || []).map((x) => [x.id, x]));
     for (const record of next[collection] || []) {
       if (!record?.id) continue;
       const old = before.get(record.id);
-      if (!old || recordChanged(old, record, type)) {
+      if (!old || (old !== record && recordChanged(old, record, type))) {
         if (collection === "invoices" && old) {
           if (invoiceSettlementChanged(old, record)) events.push(invoiceSettlementEvent(record, next));
           continue;
@@ -3266,7 +3266,7 @@ function useCountStockLookup(data, branchId) {
 
 const STOCK_COUNT_PAGE_SIZE = 40;
 
-function PhysicalCountInput({ value, disabled, productName, inputRef, onSave }) {
+function PhysicalCountInput({ value, disabled, productName, inputRef, onSave, onNext }) {
   const [draft, setDraft] = useState(null);
   return <input ref={inputRef} className="input" disabled={disabled}
     style={{ width: 110, height: 40, fontFamily: "var(--font-mono)" }}
@@ -3275,8 +3275,33 @@ function PhysicalCountInput({ value, disabled, productName, inputRef, onSave }) 
     onChange={(event) => setDraft(event.target.value.replace(/\D/g, ""))}
     onBlur={() => { if (draft !== null && !disabled) onSave(draft); setDraft(null); }}
     onKeyDown={(event) => {
-      if (event.key === "Enter") event.currentTarget.blur();
+      if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+      event.preventDefault();
+      event.currentTarget.blur();
+      onNext?.();
     }} />;
+}
+
+function useCountInputFocus(inputs, ids, page, setPage) {
+  const [target, setTarget] = useState(null);
+  useLayoutEffect(() => {
+    if (!target) return;
+    const index = ids.indexOf(target);
+    if (index >= 0 && setPage) {
+      const nextPage = Math.floor(index / STOCK_COUNT_PAGE_SIZE);
+      if (nextPage !== page) {
+        setPage(nextPage);
+        return;
+      }
+    }
+    const input = inputs.current.get(target);
+    if (input && !input.disabled) {
+      input.focus();
+      input.select();
+    }
+    setTarget(null);
+  }, [target, inputs, ids, page, setPage]);
+  return setTarget;
 }
 
 function StockCountPager({ total, page, onPage }) {
@@ -13343,6 +13368,8 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow }) {
   }).sort((a, b) => a.product.name.localeCompare(b.product.name));
   const page = Math.min(countPage, Math.max(0, Math.ceil(visibleRows.length / STOCK_COUNT_PAGE_SIZE) - 1));
   const pageRows = visibleRows.slice(page * STOCK_COUNT_PAGE_SIZE, (page + 1) * STOCK_COUNT_PAGE_SIZE);
+  const visibleCountIds = visibleRows.map((row) => row.productId);
+  const focusCountInput = useCountInputFocus(countInputRefs, visibleCountIds, page, setCountPage);
   const varianceRows = rows.filter((row) => row.countedQty !== null && row.varianceQty !== 0);
   const countedRows = rows.filter((row) => row.countedQty !== null);
   const totalProducts = uniqueProducts.length;
@@ -13621,13 +13648,7 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow }) {
     appendBarcodeScanLog({ barcode, status: "stock:counted_session", productId: hit.product.id, sessionId: session.id });
     return true;
   };
-  const focusCountInput = (productId) => {
-    window.setTimeout(() => {
-      const input = countInputRefs.current.get(productId);
-      input?.focus();
-      input?.select();
-    }, 120);
-  };
+
   const handleStockCameraScan = (code) => {
     const barcode = normalizeBarcode(code);
     if (!isValidBarcode(barcode)) {
@@ -13976,7 +13997,7 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow }) {
           {externalLoanUnits > 0 && <div className="notice" style={{ marginBottom: 12 }}><ArrowLeftRight /> {externalLoanUnits} unit{externalLoanUnits === 1 ? " is" : "s are"} currently with outside shops. They are shown below and already excluded from physical branch stock; do not count them as a cashier shortage.</div>}
           <div className="cfilter">
             {[["all", "All"], ["uncounted", "Uncounted"], ["counted", "Counted"], ["variance", "Variances"]].map(([k, l]) => <button key={k} className={"seg" + (filter === k ? " on" : "")} onClick={() => { setFilter(k); setCountPage(0); }}>{l}</button>)}
-            <span className="cfilthint">{visibleRows.length} matching · Enter saves the quantity</span>
+            <span className="cfilthint">{visibleRows.length} matching · Enter saves and advances</span>
           </div>
           <div className="tablewrap tblscroll" style={{ marginTop: 12 }}>
             <table className="tbl"><thead><tr><th>Product</th><th>Expected</th><th>With shops</th><th>Counted</th><th>Variance</th><th>Value</th><th>Final</th></tr></thead>
@@ -13987,7 +14008,8 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow }) {
                   <td style={{ fontWeight: 700, color: row.externalLoanQty ? "var(--accent)" : "var(--muted-2)" }}>{row.externalLoanQty || "-"}</td>
                   <td><PhysicalCountInput productName={row.product.name}
                     inputRef={(node) => { if (node) countInputRefs.current.set(row.productId, node); else countInputRefs.current.delete(row.productId); }}
-                    disabled={session.status !== "open"} value={row.countedQty} onSave={(value) => setCount(row.productId, value)} /></td>
+                    disabled={session.status !== "open"} value={row.countedQty} onSave={(value) => setCount(row.productId, value)}
+                    onNext={() => focusCountInput(visibleCountIds[visibleCountIds.indexOf(row.productId) + 1])} /></td>
                   <td style={{ fontWeight: 700, color: row.varianceQty < 0 ? "var(--danger)" : row.varianceQty > 0 ? "var(--ok)" : "var(--muted-2)" }}>{row.countedQty === null ? "-" : (row.varianceQty > 0 ? "+" : "") + row.varianceQty}</td>
                   <td className="amt">{fmt(row.valueImpact, cur)}</td>
                   <td><div className="nm">{row.finalQty === null ? "-" : row.finalQty}</div>{row.soldSince > 0 && <div className="mt2">{row.soldSince} sold after snapshot</div>}</td>
@@ -14218,6 +14240,8 @@ function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, o
   const displayedProducts = term
     ? [...selectedProducts, ...matches.filter((p) => !Object.prototype.hasOwnProperty.call(counts, p.id))]
     : selectedProducts;
+  const displayedCountIds = displayedProducts.map((product) => product.id);
+  const focusCountInput = useCountInputFocus(countInputRefs, displayedCountIds);
   const selectedRows = selectedProducts.map((product) => {
     const current = liveStock(product);
     const counted = Number(counts[product.id]);
@@ -14290,13 +14314,7 @@ function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, o
     appendBarcodeScanLog({ barcode, status: "quick_inventory:counted", productId: hit.product.id });
     return true;
   };
-  const focusCountInput = (productId) => {
-    window.setTimeout(() => {
-      const input = countInputRefs.current.get(productId);
-      input?.focus();
-      input?.select();
-    }, 120);
-  };
+
   const handleQuickCameraScan = (code) => {
     const barcode = normalizeBarcode(code);
     if (lockedSession) {
@@ -14521,7 +14539,10 @@ function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, o
                   <td><div className="prodname"><b>{p.name}</b><span>{p.sku}{p.size ? " - " + p.size : ""}</span></div></td>
                   <td><b>{current}</b></td>
                   <td><b style={{ color: externalLoanQty ? "var(--accent)" : "var(--muted-2)" }}>{externalLoanQty || "-"}</b></td>
-                  <td><input ref={(node) => { if (node) countInputRefs.current.set(p.id, node); else countInputRefs.current.delete(p.id); }} className="input" style={{ height: 40, width: 130 }} inputMode="numeric" placeholder="Count" value={selected ? counts[p.id] : ""} disabled={!!lockedSession} onChange={(e) => setCount(p.id, e.target.value)} /></td>
+                  <td><PhysicalCountInput productName={p.name}
+                    inputRef={(node) => { if (node) countInputRefs.current.set(p.id, node); else countInputRefs.current.delete(p.id); }}
+                    value={selected ? counts[p.id] : ""} disabled={!!lockedSession} onSave={(value) => setCount(p.id, value)}
+                    onNext={() => focusCountInput(displayedCountIds[displayedCountIds.indexOf(p.id) + 1])} /></td>
                   <td><b className={difference === null ? "" : difference < 0 ? "bad" : difference > 0 ? "good" : ""}>{difference === null ? "-" : (difference > 0 ? "+" : "") + difference}</b></td>
                   <td>{selected && <button className="iconbtn" title="Remove from quick inventory" onClick={() => clearSelection(p.id)}><Trash2 /></button>}</td>
                 </tr>;

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   ArrowLeftRight,
@@ -2831,6 +2831,8 @@ function SupervisorStockCountView({
   const [query, setQuery] = useState("");
   const [reviewedOnly, setReviewedOnly] = useState(false);
   const [page, setPage] = useState(0);
+  const [focusProductId, setFocusProductId] = useState<string | null>(null);
+  const countInputs = useRef(new Map<string, HTMLInputElement>());
   const [counts, setCounts] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -2852,6 +2854,24 @@ function SupervisorStockCountView({
   const pageSize = 32;
   const currentPage = Math.min(page, Math.max(0, Math.ceil(results.length / pageSize) - 1));
   const visibleProducts = results.slice(currentPage * pageSize, (currentPage + 1) * pageSize);
+  useLayoutEffect(() => {
+    if (!focusProductId) return;
+    const input = countInputs.current.get(focusProductId);
+    input?.focus();
+    input?.select();
+    setFocusProductId(null);
+  }, [currentPage, focusProductId]);
+
+  function advanceCount(productId: string) {
+    const nextIndex = results.findIndex((product) => product.id === productId) + 1;
+    const nextProduct = results[nextIndex];
+    if (!nextProduct) {
+      countInputs.current.get(productId)?.blur();
+      return;
+    }
+    setPage(Math.floor(nextIndex / pageSize));
+    setFocusProductId(nextProduct.id);
+  }
 
   function setPhysicalCount(productId: string, value: string | number) {
     const normalized = String(value).replace(/\D/g, "");
@@ -2921,7 +2941,7 @@ function SupervisorStockCountView({
     <div className="stock-count-summary" aria-label="Stock count summary">
       <div><span>Reviewed</span><b>{countRows.length}</b></div>
       <div className={changes.length ? "has-changes" : ""}><span>Adjustments</span><b>{changes.length}</b></div>
-      <small>Enter physical quantities, then confirm the completed count with PIN or fingerprint</small>
+      <small>Press Enter for the next product. Confirm the count with PIN or fingerprint.</small>
     </div>
     <div className="stock-count-search"><Search size={18} /><input value={query} onChange={(event) => { setQuery(event.target.value); setPage(0); }} placeholder="Search product, SKU, or barcode" autoFocus /></div>
     <div className="stock-count-page-controls">
@@ -2940,7 +2960,14 @@ function SupervisorStockCountView({
         const systemQty = productStock(product);
         return <article className={"stock-count-row" + (hasCount ? " is-reviewed" : "")} key={product.id}>
           <div className="stock-count-product"><b>{product.name}</b><span>{product.sku || product.barcode || "No SKU"}<i />System {systemQty}</span></div>
-          <div className="stock-count-input"><label htmlFor={`count-${product.id}`}>Physical</label><div><button type="button" onClick={() => adjustPhysicalCount(product, -1)} aria-label={`Decrease ${product.name}`}><Minus size={15} /></button><input id={`count-${product.id}`} inputMode="numeric" value={counts[product.id] ?? ""} onChange={(event) => setPhysicalCount(product.id, event.target.value)} placeholder={String(systemQty)} aria-label={`Physical count for ${product.name}`} /><button type="button" onClick={() => adjustPhysicalCount(product, 1)} aria-label={`Increase ${product.name}`}><Plus size={15} /></button></div></div>
+          <div className="stock-count-input"><label htmlFor={`count-${product.id}`}>Physical</label><div><button type="button" onClick={() => adjustPhysicalCount(product, -1)} aria-label={`Decrease ${product.name}`}><Minus size={15} /></button><input id={`count-${product.id}`} inputMode="numeric"
+            ref={(node) => { if (node) countInputs.current.set(product.id, node); else countInputs.current.delete(product.id); }}
+            onKeyDown={(event) => {
+              if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+              event.preventDefault();
+              advanceCount(product.id);
+            }}
+            value={counts[product.id] ?? ""} onChange={(event) => setPhysicalCount(product.id, event.target.value)} placeholder={String(systemQty)} aria-label={`Physical count for ${product.name}`} /><button type="button" onClick={() => adjustPhysicalCount(product, 1)} aria-label={`Increase ${product.name}`}><Plus size={15} /></button></div></div>
         </article>;
       })}
       {results.length === 0 && <div className="stock-count-empty">No matching products.</div>}
