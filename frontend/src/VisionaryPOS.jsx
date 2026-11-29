@@ -3655,6 +3655,12 @@ function CameraBarcodeScanner({ onClose, onScan, continuous = false, eyebrow = "
   const [error, setError] = useState("");
   const [torchAvailable, setTorchAvailable] = useState(false);
   const [torchOn, setTorchOn] = useState(false);
+  const [detailMode, setDetailMode] = useState(false);
+  const detailModeRef = useRef(false);
+  const toggleDetailMode = () => {
+    detailModeRef.current = !detailModeRef.current;
+    setDetailMode(detailModeRef.current);
+  };
 
   useEffect(() => { onCloseRef.current = onClose; }, [onClose]);
   useEffect(() => { onScanRef.current = onScan; }, [onScan]);
@@ -3705,7 +3711,7 @@ function CameraBarcodeScanner({ onClose, onScan, continuous = false, eyebrow = "
         await video.play();
         const videoTrack = stream.getVideoTracks()[0];
         const videoCapabilities = cameraTrackCapabilities(videoTrack);
-        try { if (videoTrack && isAndroidCameraDevice()) videoTrack.contentHint = "detail"; } catch (_) {}
+        try { if (videoTrack) videoTrack.contentHint = "detail"; } catch (_) {}
         const focusMode = isAndroidCameraDevice()
           ? await applyAndroidCameraTuning(videoTrack, videoCapabilities)
           : await applyCameraAutofocus(videoTrack, videoCapabilities).catch(() => "");
@@ -3765,12 +3771,43 @@ function CameraBarcodeScanner({ onClose, onScan, continuous = false, eyebrow = "
             import("@zxing/library"),
           ]);
           const hints = new Map([[DecodeHintType.TRY_HARDER, true]]);
-          const reader = new BrowserMultiFormatOneDReader(hints, { delayBetweenScanAttempts: 50, delayBetweenScanSuccess: 200 });
-          return reader.decodeFromStream(stream, video, handleDecode);
+          const reader = new BrowserMultiFormatOneDReader(hints);
+          const canvas = document.createElement("canvas");
+          const context = canvas.getContext("2d", { willReadFrequently: true });
+          if (!context) return reader.decodeFromStream(stream, video, handleDecode);
+          let timer = 0;
+          let stopped = false;
+          let frame = 0;
+          const controls = {
+            stop() { stopped = true; window.clearTimeout(timer); },
+          };
+          const scan = () => {
+            if (stopped || disposed) return;
+            let result = null;
+            if (video.readyState >= 2 && video.videoWidth && video.videoHeight) {
+              const detail = detailModeRef.current;
+              const pass = frame++ % 4;
+              const crop = detail ? (pass === 0 ? 1 : 0.55) : (pass === 3 ? 0.65 : 1);
+              const width = Math.round(video.videoWidth * crop);
+              const height = Math.round(video.videoHeight * crop);
+              const scale = Math.min(detail && crop < 1 ? 1.45 : 1, 1440 / Math.max(width, height));
+              const outputWidth = Math.max(1, Math.round(width * scale));
+              const outputHeight = Math.max(1, Math.round(height * scale));
+              if (canvas.width !== outputWidth) canvas.width = outputWidth;
+              if (canvas.height !== outputHeight) canvas.height = outputHeight;
+              context.filter = detail && pass === 2 ? "grayscale(1) contrast(1.5)" : "none";
+              context.drawImage(video, (video.videoWidth - width) / 2, (video.videoHeight - height) / 2, width, height, 0, 0, outputWidth, outputHeight);
+              try { result = reader.decodeFromCanvas(canvas); } catch (_) {}
+            }
+            const accepted = handleDecode(result, null, controls);
+            if (!stopped && !disposed) timer = window.setTimeout(scan, accepted ? 180 : 75);
+          };
+          timer = window.setTimeout(scan, 0);
+          return controls;
         };
-        const startNativeAndroidScanner = async () => {
+        const startNativeScanner = async () => {
           const NativeBarcodeDetector = window.BarcodeDetector;
-          if (!/Android/i.test(navigator.userAgent || "") || typeof NativeBarcodeDetector !== "function") return null;
+          if (detailModeRef.current || typeof NativeBarcodeDetector !== "function") return null;
           const wantedFormats = ["codabar", "code_39", "code_93", "code_128", "ean_8", "ean_13", "itf", "upc_a", "upc_e"];
           let supportedFormats = [];
           try { supportedFormats = await NativeBarcodeDetector.getSupportedFormats?.() || []; } catch (_) {}
@@ -3819,6 +3856,10 @@ function CameraBarcodeScanner({ onClose, onScan, continuous = false, eyebrow = "
           };
           const detectFrame = async () => {
             if (stopped || disposed || switchingToFallback || fallbackControls || !videoRef.current) return;
+            if (detailModeRef.current) {
+              void switchToZxing();
+              return;
+            }
             try {
               const barcodes = await detector.detect(videoRef.current);
               const rawValue = String(barcodes?.[0]?.rawValue || "").trim();
@@ -3847,7 +3888,7 @@ function CameraBarcodeScanner({ onClose, onScan, continuous = false, eyebrow = "
           return controls;
         };
         let controls = null;
-        try { controls = await startNativeAndroidScanner(); } catch (_) {}
+        try { controls = await startNativeScanner(); } catch (_) {}
         if (!controls) controls = await startZxingScanner();
         if (disposed) {
           controls.stop();
@@ -3862,9 +3903,7 @@ function CameraBarcodeScanner({ onClose, onScan, continuous = false, eyebrow = "
         }
         controlsRef.current = controls;
         if (!disposed) {
-          const nativeCapability = isAndroidCameraDevice()
-            ? cameraTorchSupported(videoCapabilities)
-            : Object.prototype.hasOwnProperty.call(videoCapabilities, "torch");
+          const nativeCapability = cameraTorchSupported(videoCapabilities);
           setTorchAvailable(typeof controls.switchTorch === "function" || nativeCapability);
         }
         setStatus("Point the rear camera at the product barcode.");
@@ -3910,7 +3949,9 @@ function CameraBarcodeScanner({ onClose, onScan, continuous = false, eyebrow = "
           {error && <div className="camera-error" role="alert"><AlertCircle /><span>{error}</span></div>}
         </div>
         <div className="camera-status" aria-live="polite">{error ? "" : status}</div>
+        {detailMode && !error && <div className="camera-status">Center the label and hold steady. If glass reflects the light, turn the flashlight off and tilt the phone slightly.</div>}
         <div className="camera-actions">
+          {!error && <button type="button" className={"btn " + (detailMode ? "btn-primary" : "btn-ghost")} aria-pressed={detailMode} onClick={toggleDetailMode}><Search /> Small or reflective label</button>}
           <button type="button" className="btn btn-ghost" onClick={onClose}>{continuous ? "Done" : "Cancel"}</button>
           {!error && <button type="button" className={"btn " + (torchOn ? "btn-primary" : "btn-ghost")} onClick={toggleTorch} disabled={!torchAvailable} title={torchAvailable ? "Toggle the rear-camera flashlight" : "Flashlight control is unavailable on this camera"}><Zap /> {torchAvailable ? (torchOn ? "Flash off" : "Flashlight") : "Flash unavailable"}</button>}
           {error && <button type="button" className="btn btn-primary" onClick={() => setAttempt((value) => value + 1)}><RefreshCw /> Try again</button>}
@@ -13643,9 +13684,6 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow, onOpenStockFile
     return { ...item, product, currentQty, correctedQty, delta: correctedQty === null || currentQty === null ? null : correctedQty - currentQty };
   });
   const correctionReadyItems = correctionItemDetails.filter((item) => item.product && Number.isInteger(item.correctedQty) && item.correctedQty >= 0 && item.delta !== 0);
-  const correctionList = useMemo(() => (data.stockMovements || []).filter((movement) => movement.branchId === bId
-    && (movement.mode === "correction" || String(movement.reason || "").startsWith("Stock correction")))
-    .sort((a, b) => Number(b.ts || 0) - Number(a.ts || 0)), [data.stockMovements, bId]);
   const upsertSession = (nextSession) => update((d) => {
     const existing = d.stockCountSessions || [];
     const found = existing.some((s) => s.id === nextSession.id);
@@ -14299,18 +14337,6 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow, onOpenStockFile
           </div>}
         </div>
       )}
-      <DocumentFile title="Stock correction records" count={correctionList.length} meta={`Audited quantity corrections for ${bname}`}>
-          {correctionList.length > 0 ? <div className="list">{correctionList.slice(0, 10).map((movement) => {
-            const product = data.products.find((p) => p.id === movement.productId);
-            const delta = Number(movement.qty || 0);
-            const previous = Number.isFinite(Number(movement.previousQty)) ? Number(movement.previousQty) : null;
-            const corrected = Number.isFinite(Number(movement.correctedQty)) ? Number(movement.correctedQty) : null;
-            return <div className="row" key={movement.id}>
-              <div className="meta"><div className="nm">{product?.name || "Product"}</div><div className="mt2">{previous === null || corrected === null ? "Quantity adjusted" : previous + " to " + corrected} - {movement.correctionReason || movement.reason} - {movement.correctedBy || "Admin"} - {dt(movement.ts)}</div></div>
-              <span className="pill plain" style={{ color: delta < 0 ? "var(--danger)" : "var(--ok)" }}>{delta > 0 ? "+" : ""}{delta}</span>
-            </div>;
-          })}</div> : <div className="notice">No stock corrections recorded for this branch.</div>}
-      </DocumentFile>
       {templateOpen && (
         <div className="scrim" onClick={() => setTemplateOpen(false)}>
           <div className="modal" style={{ maxWidth: 720 }} onClick={(event) => event.stopPropagation()}>
