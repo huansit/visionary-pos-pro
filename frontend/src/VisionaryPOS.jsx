@@ -3281,7 +3281,7 @@ function PhysicalCountInput({ value, disabled, productName, inputRef, onSave, on
   const [draft, setDraft] = useState(null);
   return <input ref={inputRef} className="input" disabled={disabled}
     style={{ width: 110, height: 40, fontFamily: "var(--font-mono)" }}
-    inputMode="numeric" placeholder="Count" aria-label={`Physical count for ${productName}`}
+    inputMode="numeric" enterKeyHint="next" placeholder="Count" aria-label={`Physical count for ${productName}`}
     value={draft ?? value ?? ""}
     onChange={(event) => setDraft(event.target.value.replace(/\D/g, ""))}
     onBlur={() => { if (draft !== null && !disabled) onSave(draft); setDraft(null); }}
@@ -3293,13 +3293,13 @@ function PhysicalCountInput({ value, disabled, productName, inputRef, onSave, on
     }} />;
 }
 
-function useCountInputFocus(inputs, ids, page, setPage) {
+function useCountInputFocus(inputs, ids, page, setPage, pageSize = STOCK_COUNT_PAGE_SIZE) {
   const [target, setTarget] = useState(null);
   useLayoutEffect(() => {
     if (!target) return;
     const index = ids.indexOf(target);
     if (index >= 0 && setPage) {
-      const nextPage = Math.floor(index / STOCK_COUNT_PAGE_SIZE);
+      const nextPage = Math.floor(index / pageSize);
       if (nextPage !== page) {
         setPage(nextPage);
         return;
@@ -3312,24 +3312,24 @@ function useCountInputFocus(inputs, ids, page, setPage) {
       input.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
     }
     setTarget(null);
-  }, [target, inputs, ids, page, setPage]);
+  }, [target, inputs, ids, page, setPage, pageSize]);
   return setTarget;
 }
 
-function StockCountPager({ total, page, onPage }) {
-  if (total <= STOCK_COUNT_PAGE_SIZE) return null;
+function StockCountPager({ total, page, onPage, pageSize = STOCK_COUNT_PAGE_SIZE }) {
+  if (total <= pageSize) return null;
   return <div className="cfilter" aria-label="Stock count pages">
     <button type="button" className="btn xs btn-ghost" disabled={page === 0} onClick={() => onPage(page - 1)}>Previous</button>
-    <span>{page * STOCK_COUNT_PAGE_SIZE + 1}–{Math.min(total, (page + 1) * STOCK_COUNT_PAGE_SIZE)} of {total}</span>
-    <button type="button" className="btn xs btn-ghost" disabled={(page + 1) * STOCK_COUNT_PAGE_SIZE >= total} onClick={() => onPage(page + 1)}>Next</button>
+    <span>{page * pageSize + 1}–{Math.min(total, (page + 1) * pageSize)} of {total}</span>
+    <button type="button" className="btn xs btn-ghost" disabled={(page + 1) * pageSize >= total} onClick={() => onPage(page + 1)}>Next</button>
   </div>;
 }
 
-function stockCountRows(data, session, lookup) {
+function stockCountRows(data, session, lookup, cachedSales) {
   if (!session) return [];
   const productsById = new Map((data?.products || []).map((p) => [p.id, p]));
   const externalLoanQtyByProduct = externalLoanOutstandingByProduct(data, session.branchId);
-  const salesByProduct = salesSinceStockCount(data, session);
+  const salesByProduct = cachedSales ?? salesSinceStockCount(data, session);
   return (session.items || []).map((item) => {
     const product = productsById.get(item.productId);
     const expectedQty = Number(item.expectedQty) || 0;
@@ -5790,6 +5790,15 @@ body{overscroll-behavior:none}
 .stock-count-table th:nth-child(4){width:120px}
 .stock-count-table td:first-child{overflow-wrap:anywhere}
 .stock-count-table input{scroll-margin-block:12px}
+@media(max-width:640px){
+  .mobile-full-count .tbl{min-width:0}
+  .mobile-full-count .tbl td{padding:8px 4px;overflow-wrap:anywhere}
+  .mobile-full-count .tbl th{padding:8px 4px;white-space:normal;font-size:10px}
+  .mobile-full-count .tbl th:first-child{width:28%}
+  .mobile-full-count .tbl th:nth-child(4){width:21%}
+  .mobile-full-count .tbl input.input{width:100%!important;min-width:0;padding:4px;font-size:16px}
+}
+
 /* invoices: credit control gets the room, other sections compact */
 .invoice-workspace-tabs{display:flex;align-items:center;gap:4px;border-bottom:1px solid var(--border);margin:2px 0 18px;overflow-x:auto}
 .invoice-workspace-tabs button{height:46px;display:flex;align-items:center;gap:8px;padding:0 14px;border:0;border-bottom:2px solid transparent;background:transparent;color:var(--muted);font:inherit;font-size:13px;font-weight:750;white-space:nowrap;cursor:pointer}
@@ -13352,6 +13361,14 @@ function inventorySaveError(error) {
 /* ---- Stock ---- */
 function StockTab({ data, update, branch, onNavigate, onSyncNow }) {
   const cur = data.settings.currency;
+  const [compact, setCompact] = useState(() => window.matchMedia("(max-width: 640px)").matches);
+  useEffect(() => {
+    const media = window.matchMedia("(max-width: 640px)");
+    const updateLayout = () => setCompact(media.matches);
+    media.addEventListener("change", updateLayout);
+    return () => media.removeEventListener("change", updateLayout);
+  }, []);
+  const pageSize = compact ? 16 : STOCK_COUNT_PAGE_SIZE;
   const countInputRefs = useRef(new Map());
   const [bId, setBId] = useState(branch.id);
   const [inventoryMode, setInventoryMode] = useState("full");
@@ -13383,8 +13400,13 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow }) {
   const operator = stockCountOperator(data);
   const liveStock = useCountStockLookup(data, bId);
   const [countPage, setCountPage] = useState(0);
-  const rows = useMemo(() => stockCountRows(data, session, liveStock),
-    [session, liveStock, data.externalStockLoans, data.externalStockLoanReturns]);
+  const snapshotAt = Number(session?.snapshotAt || session?.startedAt || 0);
+  const countBranchId = session?.branchId;
+  const salesByProduct = useMemo(() => countBranchId
+    ? salesSinceStockCount(data, { branchId: countBranchId, snapshotAt })
+    : null, [data.stockMovements, countBranchId, snapshotAt]);
+  const rows = useMemo(() => stockCountRows(data, session, liveStock, salesByProduct),
+    [session, liveStock, salesByProduct, data.purchases, data.externalStockLoans, data.externalStockLoanReturns]);
   const externalLoanQtyByProduct = useMemo(
     () => externalLoanOutstandingByProduct(data, bId),
     [data.externalStockLoans, data.externalStockLoanReturns, bId]
@@ -13413,10 +13435,10 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow }) {
     if (filter === "variance") return row.countedQty !== null && row.varianceQty !== 0;
     return true;
   }).sort((a, b) => a.product.name.localeCompare(b.product.name)), [rows, term, countBarcode, filter]);
-  const page = Math.min(countPage, Math.max(0, Math.ceil(visibleRows.length / STOCK_COUNT_PAGE_SIZE) - 1));
-  const pageRows = visibleRows.slice(page * STOCK_COUNT_PAGE_SIZE, (page + 1) * STOCK_COUNT_PAGE_SIZE);
+  const page = Math.min(countPage, Math.max(0, Math.ceil(visibleRows.length / pageSize) - 1));
+  const pageRows = visibleRows.slice(page * pageSize, (page + 1) * pageSize);
   const visibleCountIds = visibleRows.map((row) => row.productId);
-  const focusCountInput = useCountInputFocus(countInputRefs, visibleCountIds, page, setCountPage);
+  const focusCountInput = useCountInputFocus(countInputRefs, visibleCountIds, page, setCountPage, pageSize);
   const varianceRows = rows.filter((row) => row.countedQty !== null && row.varianceQty !== 0);
   const countedRows = rows.filter((row) => row.countedQty !== null);
   const totalProducts = uniqueProducts.length;
@@ -14053,7 +14075,7 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow }) {
             {[["all", "All"], ["uncounted", "Uncounted"], ["counted", "Counted"], ["variance", "Variances"]].map(([k, l]) => <button key={k} className={"seg" + (filter === k ? " on" : "")} onClick={() => { setFilter(k); setCountPage(0); }}>{l}</button>)}
             <span className="cfilthint">{visibleRows.length} matching · Enter saves and advances</span>
           </div>
-          <div className="tablewrap stock-count-table">
+          <div className="tablewrap stock-count-table mobile-full-count">
             <table className="tbl"><thead><tr><th>Product</th><th>Expected</th><th>With shops</th><th>Counted</th><th>Variance</th><th>Value</th><th>Final</th></tr></thead>
               <tbody>{pageRows.map((row) => (
                 <tr key={row.productId} className={row.countedQty !== null ? "rowsel" : ""}>
@@ -14071,7 +14093,7 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow }) {
               ))}
               {visibleRows.length === 0 && <tr><td colSpan="7"><div className="notice">No products match.</div></td></tr>}</tbody></table>
           </div>
-          <StockCountPager total={visibleRows.length} page={page} onPage={setCountPage} />
+          <StockCountPager total={visibleRows.length} page={page} onPage={setCountPage} pageSize={pageSize} />
         </div>
       )}
 
