@@ -3296,8 +3296,9 @@ function useCountInputFocus(inputs, ids, page, setPage) {
     }
     const input = inputs.current.get(target);
     if (input && !input.disabled) {
-      input.focus();
+      input.focus({ preventScroll: true });
       input.select();
+      input.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
     }
     setTarget(null);
   }, [target, inputs, ids, page, setPage]);
@@ -5771,6 +5772,12 @@ body{overscroll-behavior:none}
 .tablewrap{overflow-x:auto}
 .tblscroll{max-height:calc(100dvh - 340px);overflow:auto;border:1px solid var(--border-soft);border-radius:14px}
 .tblscroll.lg{max-height:calc(100dvh - 230px)}
+.stock-count-table{margin-top:12px;border:1px solid var(--border-soft);border-radius:14px;touch-action:pan-x pan-y}
+.stock-count-table .tbl{width:100%;min-width:660px;table-layout:fixed}
+.stock-count-table th:first-child{width:32%}
+.stock-count-table th:nth-child(4){width:120px}
+.stock-count-table td:first-child{overflow-wrap:anywhere}
+.stock-count-table input{scroll-margin-block:12px}
 /* invoices: credit control gets the room, other sections compact */
 .invoice-workspace-tabs{display:flex;align-items:center;gap:4px;border-bottom:1px solid var(--border);margin:2px 0 18px;overflow-x:auto}
 .invoice-workspace-tabs button{height:46px;display:flex;align-items:center;gap:8px;padding:0 14px;border:0;border-bottom:2px solid transparent;background:transparent;color:var(--muted);font:inherit;font-size:13px;font-weight:750;white-space:nowrap;cursor:pointer}
@@ -13334,7 +13341,7 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow }) {
   const LOSS_REASONS = ["Theft", "Breakage", "Expiry", "Spillage", "Other"];
   const CORRECTION_REASONS = ["Incorrect quantity entered", "Wrong purchase quantity", "Duplicate stock entry", "Wrong opening stock", "Wrong stock count", "Other"];
   const bname = data.branches.find((b) => b.id === bId)?.name || "branch";
-  const session = activeStockCountSession(data, bId);
+  const session = useMemo(() => activeStockCountSession(data, bId), [data.stockCountSessions, bId]);
   const operator = stockCountOperator(data);
   const liveStock = useCountStockLookup(data, bId);
   const [countPage, setCountPage] = useState(0);
@@ -13348,7 +13355,9 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow }) {
   const externalLoanProducts = externalLoanQtyByProduct.size;
   const progress = stockCountProgress(session);
   const uniqueProducts = useMemo(() => branchProductsUnique(data, bId), [data.products, bId]);
-  const templateProducts = sortProductsAZ(uniqueProducts.filter((product) => productIsEnabled(product) || liveStock(product) > 0));
+  const templateProducts = useMemo(() => templateOpen
+    ? sortProductsAZ(uniqueProducts.filter((product) => productIsEnabled(product) || liveStock(product) > 0))
+    : [], [templateOpen, uniqueProducts, liveStock]);
   const templateTerm = templateSearch.trim().toLowerCase();
   const filteredTemplateProducts = templateProducts.filter((product) => !templateTerm || product.name.toLowerCase().includes(templateTerm));
   const selectedTemplateProducts = templateProducts.filter((product) => templateSelectedIds.includes(product.id));
@@ -13357,7 +13366,7 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow }) {
   const salesDuringCount = session ? rows.reduce((sum, row) => sum + row.soldSince, 0) : 0;
   const term = q.trim().toLowerCase();
   const countBarcode = term ? findBarcodeCatalogEntry(data, term) : null;
-  const visibleRows = rows.filter((row) => {
+  const visibleRows = useMemo(() => rows.filter((row) => {
     const p = row.product;
     const matches = !term || p.name.toLowerCase().includes(term) || p.sku.toLowerCase().includes(term) || productMatchesBarcode(p, term) || productMatchesCatalog(p, countBarcode);
     if (!matches) return false;
@@ -13365,7 +13374,7 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow }) {
     if (filter === "counted") return row.countedQty !== null;
     if (filter === "variance") return row.countedQty !== null && row.varianceQty !== 0;
     return true;
-  }).sort((a, b) => a.product.name.localeCompare(b.product.name));
+  }).sort((a, b) => a.product.name.localeCompare(b.product.name)), [rows, term, countBarcode, filter]);
   const page = Math.min(countPage, Math.max(0, Math.ceil(visibleRows.length / STOCK_COUNT_PAGE_SIZE) - 1));
   const pageRows = visibleRows.slice(page * STOCK_COUNT_PAGE_SIZE, (page + 1) * STOCK_COUNT_PAGE_SIZE);
   const visibleCountIds = visibleRows.map((row) => row.productId);
@@ -13373,17 +13382,24 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow }) {
   const varianceRows = rows.filter((row) => row.countedQty !== null && row.varianceQty !== 0);
   const countedRows = rows.filter((row) => row.countedQty !== null);
   const totalProducts = uniqueProducts.length;
-  const totalUnits = uniqueProducts.reduce((s, p) => s + liveStock(p), 0);
-  const stockValue = uniqueProducts.reduce((s, p) => s + liveStock(p) * branchInventoryCostCents(data, p, bId), 0);
-  const lossList = data.stockMovements.filter((m) => typeof m.reason === "string" && m.reason.startsWith("Loss/Damage") && m.branchId === bId).sort((a, b) => b.ts - a.ts);
+  const { totalUnits, stockValue } = useMemo(() => uniqueProducts.reduce((totals, product) => {
+    const quantity = liveStock(product);
+    totals.totalUnits += quantity;
+    totals.stockValue += quantity * branchInventoryCostCents(data, product, bId);
+    return totals;
+  }, { totalUnits: 0, stockValue: 0 }), [uniqueProducts, liveStock, data.products, data.stockMovements, data.purchases, bId]);
+  const lossList = useMemo(() => data.stockMovements
+    .filter((m) => typeof m.reason === "string" && m.reason.startsWith("Loss/Damage") && m.branchId === bId)
+    .sort((a, b) => b.ts - a.ts), [data.stockMovements, bId]);
   const purchaseLotTrace = useMemo(
-    () => buildPurchaseLotTrace(data),
-    [data.purchases, data.stockMovements]
+    () => lossOpen ? buildPurchaseLotTrace(data) : null,
+    [lossOpen, data.purchases, data.stockMovements]
   );
-  const lossValue = lossList.reduce((s, m) => {
-    const product = data.products.find((p) => p.id === m.productId);
-    return s + Math.abs(m.qty) * movementUnitCostCents(data, m, product);
-  }, 0);
+  const lossValue = useMemo(() => {
+    const productsById = new Map(data.products.map((product) => [product.id, product]));
+    return lossList.reduce((sum, movement) => sum + Math.abs(movement.qty)
+      * movementUnitCostCents(data, movement, productsById.get(movement.productId)), 0);
+  }, [lossList, data.products, data.stockMovements, data.purchases]);
   const lossTerm = lf.q.trim().toLowerCase();
   const lossProdMatches = lossTerm === "" || lf.productId ? [] : sortProductsAZ(uniqueProducts.filter((p) => p.name.toLowerCase().includes(lossTerm)
     || p.sku.toLowerCase().includes(lossTerm)
@@ -13406,9 +13422,9 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow }) {
     return { ...item, product, currentQty, correctedQty, delta: correctedQty === null || currentQty === null ? null : correctedQty - currentQty };
   });
   const correctionReadyItems = correctionItemDetails.filter((item) => item.product && Number.isInteger(item.correctedQty) && item.correctedQty >= 0 && item.delta !== 0);
-  const correctionList = (data.stockMovements || []).filter((movement) => movement.branchId === bId
+  const correctionList = useMemo(() => (data.stockMovements || []).filter((movement) => movement.branchId === bId
     && (movement.mode === "correction" || String(movement.reason || "").startsWith("Stock correction")))
-    .sort((a, b) => Number(b.ts || 0) - Number(a.ts || 0));
+    .sort((a, b) => Number(b.ts || 0) - Number(a.ts || 0)), [data.stockMovements, bId]);
   const upsertSession = (nextSession) => update((d) => {
     const existing = d.stockCountSessions || [];
     const found = existing.some((s) => s.id === nextSession.id);
@@ -13999,7 +14015,7 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow }) {
             {[["all", "All"], ["uncounted", "Uncounted"], ["counted", "Counted"], ["variance", "Variances"]].map(([k, l]) => <button key={k} className={"seg" + (filter === k ? " on" : "")} onClick={() => { setFilter(k); setCountPage(0); }}>{l}</button>)}
             <span className="cfilthint">{visibleRows.length} matching · Enter saves and advances</span>
           </div>
-          <div className="tablewrap tblscroll" style={{ marginTop: 12 }}>
+          <div className="tablewrap stock-count-table">
             <table className="tbl"><thead><tr><th>Product</th><th>Expected</th><th>With shops</th><th>Counted</th><th>Variance</th><th>Value</th><th>Final</th></tr></thead>
               <tbody>{pageRows.map((row) => (
                 <tr key={row.productId} className={row.countedQty !== null ? "rowsel" : ""}>
@@ -14172,7 +14188,7 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow }) {
               <div className="list" style={{ maxHeight: 190, overflow: "auto" }}>
                 {lossList.slice(0, 8).map((movement) => {
                   const product = data.products.find((entry) => entry.id === movement.productId);
-                  const purchaseStamp = formatPurchaseLotStamp(purchaseLotTrace.referencesForMovement(movement.id));
+                  const purchaseStamp = formatPurchaseLotStamp(purchaseLotTrace?.referencesForMovement(movement.id));
                   return <div className="row" key={movement.id}>
                     <div className="meta"><div className="nm">{product?.name || "Product"}</div><div className="mt2">{dt(movement.ts)} · PO source: {purchaseStamp || "Legacy/untracked stock"}</div></div>
                     <b>{Math.abs(Number(movement.qty || 0))}</b>
