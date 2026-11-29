@@ -792,7 +792,19 @@ router.get("/terminals", requireOwnerOrAdmin, async (_req, res) => {
           ORDER BY created_at DESC`,
     []
   );
-  res.json({ terminals: result.rows.map((row) => ({ ...row, status: terminalStatus(row.status) })) });
+  const browserSessions = await q(
+    `SELECT s.id, s.device_name AS ${isMySql ? "deviceName" : '"deviceName"'}, s.last_seen AS ${isMySql ? "lastSeen" : '"lastSeen"'},
+            c.name AS ${isMySql ? "accountName" : '"accountName"'}, c.branch_id AS ${isMySql ? "branchId" : '"branchId"'}
+       FROM user_sessions s JOIN credentials c ON c.id = s.user_id
+      WHERE s.is_active = true AND s.expires_at > CURRENT_TIMESTAMP
+        AND s.terminal_uuid IS NULL AND s.environment = $1
+      ORDER BY s.last_seen DESC`,
+    [await getActiveEnvironmentMode()]
+  );
+  res.json({
+    terminals: result.rows.map((row) => ({ ...row, status: terminalStatus(row.status) })),
+    browserSessions: browserSessions.rows,
+  });
 });
 
 router.post("/terminals/:uuid", requireOwnerOrAdmin, async (req, res) => {

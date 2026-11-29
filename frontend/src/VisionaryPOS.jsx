@@ -9485,7 +9485,7 @@ const NAV_GROUPS = [
   ] },
   { id: "admgrp", label: "Administration", icon: ShieldCheck, tone: "#5967b0", items: [
     { id: "users", label: "Users & Security", icon: ShieldCheck },
-    { id: "terminals", label: "Terminals", icon: KeyRound },
+    { id: "terminals", label: "Connected devices", icon: KeyRound },
     { id: "environment", label: "Environment", icon: ShieldCheck },
     { id: "settings", label: "Settings", icon: SettingsIcon },
   ] },
@@ -9741,7 +9741,7 @@ function AdminWorkspace({ data, update, branch, user, role, rights, sessionToken
       case "reports": return <ReportsTab key="reports" data={data} initialTab="overview" onOpenCashierCredit={openCashierCreditInvoices} />;
       case "insights": return <InsightsTab data={data} online={online} />;
       case "users": return <UsersTab data={data} update={update} isAdmin={isAdmin} />;
-      case "terminals": return <TerminalsTab data={data} isAdmin={isAdmin} branch={branch} />;
+      case "terminals": return <TerminalsTab data={data} isAdmin={isAdmin} branch={branch} online={online} onSyncAll={onSyncAll} onRunMaintenance={onRunMaintenance} />;
       case "environment": return <EnvironmentTab data={data} environment={environment} role={role} onRefresh={onRefreshEnvironment} />;
       case "settings": return <SettingsTab data={data} update={update} isAdmin={isAdmin} onCleanReset={onCleanReset} deviceTheme={deviceTheme} onDeviceThemeChange={onDeviceThemeChange} />;
       default: return <DashboardTab data={data} update={update} branch={branch} online={online} maintenance={maintenance} onSyncAll={onSyncAll} onRefreshMaintenance={onRefreshMaintenance} onRunMaintenance={onRunMaintenance} onOpenPayments={openDebtPayments} />;
@@ -19880,8 +19880,35 @@ function PasswordRules({ password, confirm }) {
     </div>
   );
 }
-function TerminalsTab({ data, isAdmin, branch }) {
+function TerminalsTab({ data, isAdmin, branch, online, onSyncAll, onRunMaintenance }) {
   const [terminals, setTerminals] = useState([]);
+  const [browserSessions, setBrowserSessions] = useState([]);
+  const [deviceError, setDeviceError] = useState("");
+  const [maintenanceAction, setMaintenanceAction] = useState("");
+  const [maintenanceMessage, setMaintenanceMessage] = useState("");
+  const presence = (lastSeen) => {
+    const timestamp = new Date(lastSeen || 0).getTime();
+    if (!timestamp) return "Never seen";
+    return Date.now() - timestamp < 180_000 ? "Recently seen" : "Stale";
+  };
+  const maintainThisDevice = async (action) => {
+    setMaintenanceAction(action);
+    setMaintenanceMessage("");
+    try {
+      if (action === "sync") {
+        if (!await onSyncAll()) throw new Error("Cloud sync did not complete.");
+        setMaintenanceMessage("This device refreshed from the cloud.");
+      } else {
+        const result = await onRunMaintenance("clear-cache");
+        if (result.lastError) throw new Error(result.lastError);
+        setMaintenanceMessage(`Cleared ${result.lastRemoved} cache entries and rebuilt the barcode lookup.`);
+      }
+    } catch (error) {
+      setMaintenanceMessage(error.message);
+    } finally {
+      setMaintenanceAction("");
+    }
+  };
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
   const bn = (id) => data.branches.find((b) => b.id === id)?.name || "—";
@@ -19898,9 +19925,11 @@ function TerminalsTab({ data, isAdmin, branch }) {
     try {
       const result = await authGet("/api/auth/terminals", { session: true });
       setTerminals(result.terminals || []);
+      setBrowserSessions(result.browserSessions || []);
+      setDeviceError("");
       if (!silent) setMsg("");
     } catch (error) {
-      if (!silent) setMsg("Could not load terminals: " + error.message);
+      setDeviceError("Could not refresh connected devices. " + error.message);
     } finally {
       if (!silent) setBusy(false);
     }
@@ -19941,7 +19970,24 @@ function TerminalsTab({ data, isAdmin, branch }) {
   if (!isAdmin) return <div><PageHead title="Terminals" sub="Only the owner admin can manage cashier terminals." /><div className="notice">Sign in as the owner admin to generate terminal activation codes.</div></div>;
   return (
     <div>
-      <PageHead title="Terminals" sub="The branch selected in the top bar is used for new activation codes. Cashier terminals stay assigned to that branch." />
+      <PageHead title="Connected devices" sub="The branch selected in the top bar is used for new activation codes. Cashier terminals stay assigned to that branch." />
+      <div className="panel" style={{ marginBottom: 14 }}>
+        <div className="section-title">This device</div>
+        <div>{!online ? "Offline" : data._sync?.error ? "Sync needs attention" : data._sync?.outboxLength ? `${data._sync.outboxLength} uploads pending` : data.lastSyncedAt ? "Last synced " + new Date(data.lastSyncedAt).toLocaleString() : "Waiting for first sync"}</div>
+        <div className="dashboard-maintenance-actions">
+          <button className="btn sm btn-primary" disabled={!online || Boolean(maintenanceAction)} onClick={() => maintainThisDevice("sync")}>Repair sync</button>
+          <button className="btn sm btn-ghost" disabled={Boolean(maintenanceAction)} onClick={() => maintainThisDevice("cache")}>Clear device cache</button>
+        </div>
+        {(maintenanceAction || maintenanceMessage) && <div role="status">{maintenanceAction ? "Working…" : maintenanceMessage}</div>}
+      </div>
+      {deviceError && <div className="notice" role="status">{deviceError}</div>}
+      <div className="panel" style={{ marginBottom: 14 }}>
+        <div className="section-title">Browser sessions</div>
+        <div className="tablewrap"><table><thead><tr><th>Device</th><th>Account</th><th>Activity</th><th>Last seen</th></tr></thead><tbody>
+          {browserSessions.map((item) => <tr key={item.id}><td>{item.deviceName || "Browser"}</td><td>{item.accountName}</td><td>{presence(item.lastSeen)}</td><td>{item.lastSeen ? new Date(item.lastSeen).toLocaleString() : "—"}</td></tr>)}
+          {!browserSessions.length && <tr><td colSpan="4">No active browser sessions.</td></tr>}
+        </tbody></table></div>
+      </div>
       <div className="addpanel fade" style={{ marginBottom: 14 }}>
         <div className="section-title" style={{ marginTop: 0 }}>Generate activation code</div>
         <div className="grid3">
@@ -19965,7 +20011,7 @@ function TerminalsTab({ data, isAdmin, branch }) {
               <td>{bn(t.branchId) || "Unassigned"}</td>
               <td><span className={"ist " + (t.status === "ACTIVE" ? "paid" : t.status === "DISABLED" ? "hold" : "bad")}>{t.status}</span></td>
               <td>{t.appVersion || "-"}</td>
-              <td>{t.lastSeen ? new Date(t.lastSeen).toLocaleString() : "Never"}</td>
+              <td>{presence(t.lastSeen)}{t.lastSeen && <div className="muted">{new Date(t.lastSeen).toLocaleString()}</div>}</td>
               <td style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                 <button className="btn xs btn-ghost" disabled={busy} onClick={() => { const name = prompt("Rename terminal", t.terminalName || ""); if (name) updateTerminal(t, { terminalName: name }); }}><Edit /> Rename</button>
                 {t.status === "ACTIVE" ? <button className="btn xs btn-ghost" disabled={busy} onClick={() => updateTerminal(t, { action: "disable" })}><X /> Disable</button> : <button className="btn xs btn-ghost" disabled={busy || t.status === "REVOKED"} onClick={() => updateTerminal(t, { action: "activate" })}><Check /> Enable</button>}
