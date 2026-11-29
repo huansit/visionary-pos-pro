@@ -1706,11 +1706,11 @@ async function logoutSessionToken(sessionToken, options = {}) {
 // Most current SecuGen WebAPI installations listen on 8443. Keep alternate
 // ports as fallbacks and remember the working endpoint after the first call.
 const SECUGEN_BASES = [
+  "https://localhost:8000",
   "https://localhost:8443",
   "https://127.0.0.1:8443",
   "http://127.0.0.1:8000",
   "http://localhost:8000",
-  "https://localhost:8000",
   "https://127.0.0.1:8000",
   "http://localhost:8080",
 ];
@@ -1718,10 +1718,17 @@ let secugenPreferredBase = "";
 const SECUGEN_CAPTURE_PATH = "/SGIFPCapture";
 const SECUGEN_MATCH_PATH = "/SGIMatchScore";
 const SECUGEN_TEMPLATE_FORMAT = "ISO";
+const SECUGEN_LICENSE = String(import.meta.env.VITE_SECUGEN_WEBAPI_LICENSE || "").trim();
 const SECUGEN_MATCH_THRESHOLD = 80;
 
 function secugenMessage(error) {
   const msg = String(error?.message || error || "");
+  if (msg.includes("capture_timeout")) return "The scan timed out. Place the finger on the reader and try again.";
+  if (msg.includes("reader_busy")) return "The reader is busy. Finish the other scan and try again.";
+  if (msg.includes("license_rejected")) return "SecuGen rejected the license for this website. Check the WebAPI domain license.";
+  if (msg.includes("origin_required")) return "SecuGen did not receive the website origin. Open VisionPOS in a supported browser and allow local network access if prompted.";
+  if (msg === "active_user_not_found") return "This account is missing or inactive in the cloud. Check the user in Admin before enrolling.";
+  if (msg === "fingerprint_enroll_failed") return "The scans matched, but VisionPOS could not save the enrollment to the cloud.";
   if (msg.includes("not_connected")) return "Fingerprint reader not detected. Connect the SecuGen Hamster reader and try again.";
   if (msg.includes("low_quality")) return "Fingerprint quality was too low. Wipe the reader, place the finger flat, and scan again.";
   if (msg.includes("match_service")) return "SecuGen match service is not responding. Start the official SecuGen WebAPI Client.";
@@ -1747,8 +1754,13 @@ async function secugenPost(path, params, timeoutMs = 12000) {
       });
       const text = await response.text();
       if (!response.ok) throw new Error("webapi_http_" + response.status);
+      let result;
+      try { result = JSON.parse(text); } catch (_) { result = Object.fromEntries(new URLSearchParams(text)); }
+      if (!result || typeof result !== "object" || !["ErrorCode", "errorCode", "error_code"].some((key) => key in result)) {
+        throw new Error("webapi_unexpected_response");
+      }
       secugenPreferredBase = base;
-      try { return JSON.parse(text); } catch (_) { return Object.fromEntries(new URLSearchParams(text)); }
+      return result;
     } catch (error) {
       if (base === secugenPreferredBase) secugenPreferredBase = "";
       lastError = error;
@@ -1769,13 +1781,17 @@ async function secugenCapture({ timeout = 10000, quality = 50 } = {}) {
   const data = await secugenPost(SECUGEN_CAPTURE_PATH, {
     Timeout: String(timeout),
     Quality: String(quality),
-    licstr: "",
-    templateFormat: SECUGEN_TEMPLATE_FORMAT,
+    Licstr: SECUGEN_LICENSE,
+    TemplateFormat: SECUGEN_TEMPLATE_FORMAT,
   }, timeout + 3000);
   const code = secugenErrorCode(data);
   if (code !== 0) {
-    if ([54, 55, 56, 57].includes(code)) throw new Error("not_connected");
-    if ([51, 52, 53].includes(code)) throw new Error("low_quality");
+    if (code === 54) throw new Error("capture_timeout");
+    if (code === 59) throw new Error("reader_busy");
+    if ([55, 56, 60, 61].includes(code)) throw new Error("not_connected");
+    if ([57, 101, 105].includes(code)) throw new Error("low_quality");
+    if ([10001, 10002, 10003].includes(code)) throw new Error("license_rejected_" + code);
+    if (code === 10004) throw new Error("origin_required");
     throw new Error("secugen_error_" + code);
   }
   const template = data?.TemplateBase64 || data?.templateBase64 || data?.Template || data?.template || "";
@@ -1794,13 +1810,15 @@ async function secugenCapture({ timeout = 10000, quality = 50 } = {}) {
 
 async function secugenMatchScore(templateA, templateB) {
   const data = await secugenPost(SECUGEN_MATCH_PATH, {
-    template1: templateA,
-    template2: templateB,
+    Licstr: SECUGEN_LICENSE,
     Template1: templateA,
     Template2: templateB,
-    templateFormat: SECUGEN_TEMPLATE_FORMAT,
+    TemplateFormat: SECUGEN_TEMPLATE_FORMAT,
   }, 8000);
   const code = secugenErrorCode(data);
+  if ([10001, 10002, 10003].includes(code)) throw new Error("license_rejected_" + code);
+  if (code === 10004) throw new Error("origin_required");
+  if (code === 106) return 0;
   if (code !== 0) throw new Error("match_service_" + code);
   const raw = data?.MatchingScore ?? data?.Score ?? data?.score ?? data?.matchScore ?? 0;
   const score = parseInt(raw, 10);
@@ -18693,15 +18711,30 @@ function ReportsTab({ data, initialTab, onOpenCashierCredit }) {
 
   const dayStart = (s) => Date.parse(businessDateTimeBoundary(s + "T00:00", reportTimeZone, "start"));
   const dayEnd = (s) => Date.parse(businessDateTimeBoundary(s + "T23:59", reportTimeZone, "end"));
-  const todayBusinessDate = businessDateValue(Date.now(), reportTimeZone);
-  const sinceFor = period === "custom" ? dayStart(fromD) : { today: dayStart(todayBusinessDate), "7d": Date.now() - 7 * 864e5, "30d": Date.now() - 30 * 864e5, all: 0 }[period];
+  const reportNow = Math.floor(Date.now() / 60_000) * 60_000;
+  const todayBusinessDate = businessDateValue(reportNow, reportTimeZone);
+  const sinceFor = period === "custom" ? dayStart(fromD) : { today: dayStart(todayBusinessDate), "7d": reportNow - 7 * 864e5, "30d": reportNow - 30 * 864e5, all: 0 }[period];
   const untilFor = period === "custom" ? dayEnd(toD) : Infinity;
   const inRange = (ts) => ts >= sinceFor && ts <= untilFor;
   const inBranch = (bid) => rb === "all" || bid === rb;
   const bId = rb === "all" ? undefined : rb;
   const bname = (id) => data.branches.find((b) => b.id === id)?.name || "—";
-  const prod = (id) => data.products.find((p) => p.id === id);
-  const activeInvoices = operationalInvoices(data);
+  const productsById = useMemo(() => new Map(data.products.map((product) => [product.id, product])), [data.products]);
+  const prod = (id) => productsById.get(id);
+  const { invoicesById, invoicesByNumber } = useMemo(() => {
+    const invoicesById = Object.create(null);
+    const invoicesByNumber = new Map();
+    for (const invoice of data.invoices) {
+      invoicesById[invoice.id] = invoice;
+      if (!invoicesByNumber.has(invoice.number)) invoicesByNumber.set(invoice.number, invoice);
+    }
+    return { invoicesById, invoicesByNumber };
+  }, [data.invoices]);
+  const activeInvoices = useMemo(() => operationalInvoices(data), [
+    data.invoices, data.invoiceVoidRequests, data.invoiceVoidDecisions,
+    data.invoiceLineVoidRequests, data.invoiceLineVoidDecisions, data.settings, data.endOfDays, reportNow,
+  ]);
+  const activeInvoiceIds = useMemo(() => new Set(activeInvoices.map((invoice) => invoice.id)), [activeInvoices]);
 
   const glovoInScope = rb === "all" || rb === "b_sip";
   const glovoFrom = sinceFor > 0 ? new Date(sinceFor).toISOString() : "";
@@ -18739,8 +18772,27 @@ function ReportsTab({ data, initialTab, onOpenCashierCredit }) {
 
   const invs = activeInvoices.filter((i) => inRange(i.ts) && inBranch(i.branchId));
   const recInvs = invs.filter((i) => invRecognized(i, data)); // counted in P&L only after payment and end-of-day
-  const saleMoves = data.stockMovements.filter((m) => isInvoiceSaleMovement(m) && inRange(saleMoveAccountingTs(data, m)) && inBranch(m.branchId) && saleMoveRecognized(data, m));
-  const invById = {}; data.invoices.forEach((i) => { invById[i.id] = i; });
+  const invById = invoicesById;
+  const reportSaleInvoice = (movement) => {
+    const id = String(movement.invoiceId || "").trim();
+    const reason = String(movement.reason || "");
+    return id ? invById[id] : reason.startsWith("Sale ") ? invoicesByNumber.get(reason.slice(5).trim()) : null;
+  };
+  const reportForecastMovement = (movement, cutoff) => {
+    if (!isInvoiceSaleMovement(movement) || !inBranch(movement.branchId)) return false;
+    const invoice = reportSaleInvoice(movement);
+    return Boolean(invoice && activeInvoiceIds.has(invoice.id) && invoiceIssuedTimestamp(invoice) >= cutoff);
+  };
+  const saleMoves = useMemo(() => {
+    const recognized = new Map();
+    return data.stockMovements.filter((movement) => {
+      if (!isInvoiceSaleMovement(movement) || !inBranch(movement.branchId)) return false;
+      const invoice = reportSaleInvoice(movement);
+      if (!invoice || !activeInvoiceIds.has(invoice.id) || !inRange(invoiceIssuedTimestamp(invoice))) return false;
+      if (!recognized.has(invoice.id)) recognized.set(invoice.id, invRecognized(invoice, data));
+      return recognized.get(invoice.id);
+    });
+  }, [data.stockMovements, data.settings, data.endOfDays, invById, invoicesByNumber, activeInvoiceIds, rb, sinceFor, untilFor]);
   const paymentTs = (payment) => Number(
     payment?.ts || payment?.createdAt || payment?.updatedAt || payment?.serverTs || 0
   );
@@ -18756,7 +18808,7 @@ function ReportsTab({ data, initialTab, onOpenCashierCredit }) {
       && status === "captured"
       && Number.isFinite(amountCents)
       && amountCents > 0
-      && !invoiceIsVoided(data, invoiceId)
+      && activeInvoiceIds.has(invoiceId)
       && inRange(paymentTs(payment))
       && inBranch(paymentBranchId(payment));
   });
@@ -18801,10 +18853,10 @@ function ReportsTab({ data, initialTab, onOpenCashierCredit }) {
   const cleared = pays.reduce((sum, payment) => sum + Number(payment.amountCents || 0), 0);
   const clearedInvoiceCount = new Set(pays.map(paymentInvoiceId)).size;
   const pending = countPending(data);
-  const inventoryValue = reportProducts.reduce(
+  const inventoryValue = useMemo(() => reportProducts.reduce(
     (sum, product) => sum + productStockValuation(data, product, bId).costValue,
     0
-  );
+  ), [reportProducts, data.branches, data.stockMovements, data.purchases, bId]);
 
   const payMix = {}; pays.forEach((p) => { payMix[p.method] = (payMix[p.method] || 0) + p.amountCents; });
   const payRows = Object.entries(payMix).sort((a, b) => b[1] - a[1]);
@@ -18812,7 +18864,6 @@ function ReportsTab({ data, initialTab, onOpenCashierCredit }) {
 
   // Build product analytics once so the visible table, preview, print, PDF and
   // downloads cannot drift onto different product/sales datasets.
-  const productsById = new Map((data.products || []).map((product) => [product.id, product]));
   const reportProductByKey = new Map(reportProducts.map((product) => [productDedupeKey(product), product]));
   const productAliases = new Map();
   (data.products || []).forEach((product) => {
@@ -18904,6 +18955,9 @@ function ReportsTab({ data, initialTab, onOpenCashierCredit }) {
     product.size,
     ...barcodeCatalogIdsForProduct(product),
   ].some((value) => String(value || "").toLowerCase().includes(productSearchNeedle));
+  const reportStockById = useMemo(() => new Map(reportProducts.map((product) =>
+    [product.id, productOnHand(data, product, bId || null)]
+  )), [reportProducts, data.stockMovements, bId]);
   const allProductReportRows = reportProducts.map((p) => {
     const priceCents = productBranchAverageCents(data, p, bId, branchProductPriceCents);
     const costCents = productBranchAverageCents(data, p, bId, (item, id) => branchInventoryCostCents(data, item, id));
@@ -18925,7 +18979,7 @@ function ReportsTab({ data, initialTab, onOpenCashierCredit }) {
       profit,
       netProfit,
       marg: revenue > 0 ? Math.round((revenue - cost) / revenue * 100) : 0,
-      stockOnHand: productOnHand(data, p, bId || null),
+      stockOnHand: reportStockById.get(p.id),
       movement: classOf(p),
     };
   });
@@ -19152,7 +19206,7 @@ function ReportsTab({ data, initialTab, onOpenCashierCredit }) {
     if (sub === "inventory") return { name: "inventory", headers: ["Product", "SKU", "On hand", "Cost value", "Retail value"], rows: reportProducts.map((p) => { const valuation = productStockValuation(data, p, bId); return [p.name, p.sku, valuation.quantity, m(valuation.costValue), m(valuation.retailValue)]; }) };
     if (sub === "reorder") {
       const weekMs = 7 * 864e5, LB = 8; const lbStart = Date.now() - LB * weekMs;
-      const fm = data.stockMovements.filter((m2) => isInvoiceSaleMovement(m2) && saleMoveAccountingTs(data, m2) >= lbStart && inBranch(m2.branchId) && saleMoveOperational(data, m2));
+      const fm = data.stockMovements.filter((m2) => reportForecastMovement(m2, lbStart));
       const sbp = {}; let earliest = Date.now(); fm.forEach((m2) => { sbp[m2.productId] = (sbp[m2.productId] || 0) + (-m2.qty); if (m2.ts < earliest) earliest = m2.ts; });
       const wkObs = fm.length ? Math.max(1, Math.min(LB, (Date.now() - earliest) / weekMs)) : 1;
       const rws = branchProductsUnique(data, bId).map((p) => { const wk = duplicateProductIds(data, p, bId).reduce((s, id) => s + (sbp[id] || 0), 0) / wkObs; if (wk <= 0) return null; const oh = productOnHand(data, p, bId); const lvl = p.reorderLevel ?? data.settings.reorderLevel; const cover = oh / wk; const need = Math.max(0, Math.ceil(wk * reorderWeeks - oh)); return { p, oh, lvl, wk, cover, need }; }).filter((r) => r && r.need > 0).sort((a, b) => a.cover - b.cover);
@@ -19618,7 +19672,7 @@ function ReportsTab({ data, initialTab, onOpenCashierCredit }) {
         // Weekly reorder forecast: demand is a weekly run-rate measured over a recent lookback window.
         const WEEKS_LOOKBACK = 8; const weekMs = 7 * 864e5;
         const lookbackStart = Date.now() - WEEKS_LOOKBACK * weekMs;
-        const fcMoves = data.stockMovements.filter((m) => isInvoiceSaleMovement(m) && saleMoveAccountingTs(data, m) >= lookbackStart && inBranch(m.branchId) && saleMoveOperational(data, m));
+        const fcMoves = data.stockMovements.filter((m) => reportForecastMovement(m, lookbackStart));
         const soldByProd = {}; let earliest = Date.now();
         fcMoves.forEach((m) => { soldByProd[m.productId] = (soldByProd[m.productId] || 0) + (-m.qty); if (m.ts < earliest) earliest = m.ts; });
         const weeksObserved = fcMoves.length ? Math.max(1, Math.min(WEEKS_LOOKBACK, (Date.now() - earliest) / weekMs)) : 1;
