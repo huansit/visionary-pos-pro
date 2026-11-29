@@ -1,4 +1,4 @@
-import { useState, useEffect, useLayoutEffect, useRef, useMemo } from "react";
+import { useState, useEffect, useLayoutEffect, useRef, useMemo, useTransition } from "react";
 import { buildReportDocument, ReportPreviewDialog } from "./components/reports/ReportEngine.jsx";
 import { printReport, downloadPDF } from "./services/PrintService.js";
 import { productDisplayImage } from "./productImages.js";
@@ -3196,6 +3196,22 @@ function nextStockCountCode(data) {
 function stockCountOperator(data) {
   return data?.admin?.name || data?.session?.account?.name || data?.session?.name || "Admin";
 }
+function stockCountDeviceLabel() {
+  const agent = navigator.userAgent || "";
+  const platform = /iPhone/i.test(agent) ? "iPhone"
+    : /iPad/i.test(agent) || (/Macintosh/i.test(agent) && navigator.maxTouchPoints > 1) ? "iPad"
+      : /Android/i.test(agent) ? "Android"
+        : /Windows/i.test(agent) ? "Windows"
+          : /Macintosh/i.test(agent) ? "Mac" : "Browser";
+  try {
+    return `${platform} · ${getOrCreateDeviceId().slice(-8)}`;
+  } catch (_) {
+    return platform;
+  }
+}
+function stockCountSessionDevice(session) {
+  return session?.startedOnDevice || "Device unknown";
+}
 function createStockCountSession(data, branchId, operator) {
   const ts = now();
   const externalLoanQtyByProduct = externalLoanOutstandingByProduct(data, branchId);
@@ -3213,6 +3229,7 @@ function createStockCountSession(data, branchId, operator) {
     branchId,
     status: "open",
     startedBy: operator,
+    startedOnDevice: stockCountDeviceLabel(),
     startedAt: ts,
     snapshotAt: ts,
     note: "",
@@ -3277,20 +3294,41 @@ function useCountStockLookup(data, branchId) {
 
 const STOCK_COUNT_PAGE_SIZE = 40;
 
+function useCompactStockCount() {
+  const [compact, setCompact] = useState(() => window.matchMedia("(max-width: 640px)").matches);
+  useEffect(() => {
+    const media = window.matchMedia("(max-width: 640px)");
+    const updateLayout = () => setCompact(media.matches);
+    media.addEventListener?.("change", updateLayout);
+    return () => media.removeEventListener?.("change", updateLayout);
+  }, []);
+  return compact;
+}
+
 function PhysicalCountInput({ value, disabled, productName, inputRef, onSave, onNext }) {
   const [draft, setDraft] = useState(null);
-  return <input ref={inputRef} className="input" disabled={disabled}
-    style={{ width: 110, height: 40, fontFamily: "var(--font-mono)" }}
-    inputMode="numeric" enterKeyHint="next" placeholder="Count" aria-label={`Physical count for ${productName}`}
-    value={draft ?? value ?? ""}
-    onChange={(event) => setDraft(event.target.value.replace(/\D/g, ""))}
-    onBlur={() => { if (draft !== null && !disabled) onSave(draft); setDraft(null); }}
-    onKeyDown={(event) => {
-      if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
-      event.preventDefault();
-      event.currentTarget.blur();
-      onNext?.();
-    }} />;
+  const field = useRef(null);
+  const advance = () => {
+    field.current?.blur();
+    onNext?.();
+  };
+  return <div className="physical-count-entry">
+    <input ref={(node) => { field.current = node; inputRef?.(node); }} className="input" disabled={disabled}
+      style={{ width: 110, height: 40, fontFamily: "var(--font-mono)" }}
+      inputMode="numeric" enterKeyHint="next" placeholder="Count" aria-label={`Physical count for ${productName}`}
+      value={draft ?? value ?? ""}
+      onChange={(event) => setDraft(event.target.value.replace(/\D/g, ""))}
+      onBlur={() => { if (draft !== null && !disabled) onSave(draft); setDraft(null); }}
+      onKeyDown={(event) => {
+        if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+        event.preventDefault();
+        advance();
+      }} />
+    {!disabled && <button type="button" className="btn sm btn-ghost physical-count-next"
+      aria-label={`Save count for ${productName} and go to next product`}
+      onPointerDown={(event) => { if (document.activeElement === field.current) event.preventDefault(); }}
+      onClick={advance}>Save &amp; next</button>}
+  </div>;
 }
 
 function useCountInputFocus(inputs, ids, page, setPage, pageSize = STOCK_COUNT_PAGE_SIZE) {
@@ -4652,6 +4690,7 @@ body{overscroll-behavior:none}
   @media (max-width:620px){
     /* A blurred fixed layer makes Safari repaint the page beneath it while a
        finger is moving. Keep the app-like navigation, but make it opaque. */
+    .vpos.app .scrim,.vpos.app .sheetscrim{-webkit-backdrop-filter:none;backdrop-filter:none}
     .vpos.app .mobile-app-tabs{background:var(--surface);-webkit-backdrop-filter:none;backdrop-filter:none;box-shadow:0 6px 18px rgba(9,20,33,.14)}
     .vpos.app .content,.vpos.app .cashier-workstation{touch-action:pan-y pinch-zoom}
     .vpos.app .cashier-product,.vpos.app .invoice-mobile-card{transition:none;box-shadow:0 2px 8px rgba(9,20,33,.06)}
@@ -5790,13 +5829,19 @@ body{overscroll-behavior:none}
 .stock-count-table th:nth-child(4){width:120px}
 .stock-count-table td:first-child{overflow-wrap:anywhere}
 .stock-count-table input{scroll-margin-block:12px}
+.physical-count-next{display:none}
 @media(max-width:640px){
-  .mobile-full-count .tbl{min-width:0}
-  .mobile-full-count .tbl td{padding:8px 4px;overflow-wrap:anywhere}
-  .mobile-full-count .tbl th{padding:8px 4px;white-space:normal;font-size:10px}
-  .mobile-full-count .tbl th:first-child{width:28%}
-  .mobile-full-count .tbl th:nth-child(4){width:21%}
-  .mobile-full-count .tbl input.input{width:100%!important;min-width:0;padding:4px;font-size:16px}
+  .mobile-count-list{overflow:visible;border:0}
+  .mobile-count-list :is(.tbl,.table){display:block;min-width:0;width:100%}
+  .mobile-count-list thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .mobile-count-list tbody{display:grid;gap:8px}
+  .mobile-count-list tbody tr{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;padding:10px;border:1px solid var(--border-soft);border-radius:12px;background:var(--surface)}
+  .mobile-count-list tbody td{min-width:0;padding:0;border:0;white-space:normal;overflow-wrap:anywhere}
+  .mobile-count-list td:first-child,.mobile-count-list td[colspan],.mobile-count-list .count-entry-cell{grid-column:1/-1}
+  .mobile-count-list td[data-count-label]::before{content:attr(data-count-label);display:block;font-size:11px;font-weight:500;color:var(--muted-2)}
+  .mobile-count-list .physical-count-entry{display:flex;align-items:center;gap:8px}
+  .mobile-count-list .physical-count-entry .input{flex:1;width:0!important;min-width:0;height:44px!important;font-size:16px}
+  .mobile-count-list .physical-count-next{display:inline-flex;min-height:44px;white-space:nowrap}
 }
 
 /* invoices: credit control gets the room, other sections compact */
@@ -9625,6 +9670,11 @@ function InsightsTab({ data, online }) {
 }
 function AdminWorkspace({ data, update, branch, user, role, rights, sessionToken, online, onSyncNow, onSyncAll, environment, onRefreshEnvironment, onCleanReset, maintenance, onRefreshMaintenance, onRunMaintenance, deviceTheme, onDeviceThemeChange }) {
   const [tab, setTab] = useState("dashboard");
+  const [workspacePending, startWorkspaceTransition] = useTransition();
+  const switchWorkspace = (select) => {
+    if (window.matchMedia("(max-width: 760px)").matches) startWorkspaceTransition(select);
+    else select();
+  };
   const [invoiceFocus, setInvoiceFocus] = useState(null);
   const [disabledBranchHistoryId, setDisabledBranchHistoryId] = useState("");
   const [navCollapsed, setNavCollapsed] = useState(false);
@@ -9667,30 +9717,40 @@ function AdminWorkspace({ data, update, branch, user, role, rights, sessionToken
       content.classList.remove("invoice-page-active", "mpesa-page-active");
     };
   }, [tab]);
-  const cur = data.settings.currency;
-  const todayRevenue = data.payments.filter((p) => isToday(p.ts) && p.status === "captured" && !invoiceIsVoided(data, paymentInvoiceId(p))).reduce((s, p) => s + p.amountCents, 0);
-  const txns = operationalInvoices(data).filter((i) => isToday(i.ts)).length;
-  const reorders = reorderList(data, branch.id).length;
-  const pendingExpenseCount = (data.expenses || []).filter((e) => e.status === "pending").length;
-  const pendingVoidCount = operationalInvoices(data)
-    .filter((invoice) => invoice.branchId === branch.id && invoiceVoidState(data, invoice.id).status === "pending")
-    .length;
-  const decidedTransferRequestIds = new Set((data.stockTransferDecisions || []).map((decision) => decision.requestId));
-  const pendingTransferRequestCount = (data.stockTransferRequests || [])
-    .filter((request) => !decidedTransferRequestIds.has(request.id))
-    .length;
-  const pendingInventoryDebtReviewCount = (data.cashierJointDebts || [])
-    .filter((debt) => debt.branchId === branch.id && cashierJointDebtStatus(data, debt) === "pending_review")
-    .length;
-  const openCashierCreditInvoices = (cashier) => {
+  const pendingExpenseCount = useMemo(
+    () => (data.expenses || []).filter((expense) => expense.status === "pending").length,
+    [data.expenses]
+  );
+  const pendingVoidCount = useMemo(() => {
+    const candidates = new Set();
+    for (const request of data.invoiceVoidRequests || []) candidates.add(String(request.invoiceId || "").trim());
+    for (const decision of data.invoiceVoidDecisions || []) {
+      if (String(decision.decision || "").trim().toLowerCase() === "pending") {
+        candidates.add(String(decision.invoiceId || "").trim());
+      }
+    }
+    if (!candidates.size) return 0;
+    return (data.invoices || []).filter((invoice) => invoice.branchId === branch.id
+      && candidates.has(String(invoice.id || "").trim())
+      && invoiceVoidStateFromData(data, invoice).status === "pending").length;
+  }, [data.invoices, data.invoiceVoidRequests, data.invoiceVoidDecisions, branch.id]);
+  const pendingTransferRequestCount = useMemo(() => {
+    const decidedIds = new Set((data.stockTransferDecisions || []).map((decision) => decision.requestId));
+    return (data.stockTransferRequests || []).filter((request) => !decidedIds.has(request.id)).length;
+  }, [data.stockTransferDecisions, data.stockTransferRequests]);
+  const pendingInventoryDebtReviewCount = useMemo(
+    () => (data.cashierJointDebts || []).filter((debt) => debt.branchId === branch.id
+      && cashierJointDebtStatus(data, debt) === "pending_review").length,
+    [data.cashierJointDebts, data.cashierJointDebtReviews, branch.id]
+  );
+  const openCashierCreditInvoices = (cashier) => switchWorkspace(() => {
     setInvoiceFocus({ cashier, filter: "debt", key: Date.now() });
     setTab("invoices");
-  };
+  });
   const openDebtPayments = () => {
-    if (canAccess("payments")) setTab("payments");
+    if (canAccess("payments")) switchWorkspace(() => setTab("payments"));
   };
   const activateWorkspace = (tabId) => {
-    setDisabledBranchHistoryId("");
     setMobileMoreOpen(false);
     if (tabId === "payments") {
       openDebtPayments();
@@ -9701,10 +9761,13 @@ function AdminWorkspace({ data, update, branch, user, role, rights, sessionToken
     // tap always produces an instant workspace change.
     const content = workspaceRootRef.current?.closest(".content");
     if (content) content.scrollTop = 0;
-    if (tabId === "invoices") {
-      setInvoiceFocus(pendingVoidCount > 0 ? { filter: "void_pending", key: Date.now() } : null);
-    }
-    setTab(tabId);
+    switchWorkspace(() => {
+      setDisabledBranchHistoryId("");
+      if (tabId === "invoices") {
+        setInvoiceFocus(pendingVoidCount > 0 ? { filter: "void_pending", key: Date.now() } : null);
+      }
+      setTab(tabId);
+    });
   };
   const navBadgeCount = (itemId) => itemId === "cash"
     ? pendingExpenseCount
@@ -9728,7 +9791,7 @@ function AdminWorkspace({ data, update, branch, user, role, rights, sessionToken
   const mobileItemIsActive = (item) => item.id === "cash"
     ? ["payments", "mpesa", "audit", "cash", "expenses"].includes(tab)
     : tab === item.id;
-  const NavBtn = ({ item, main }) => {
+  const renderNavButton = (item, main = false) => {
     const I = item.icon;
     const badgeCount = navBadgeCount(item.id);
     const badgeLabel = item.id === "invoices"
@@ -9740,6 +9803,7 @@ function AdminWorkspace({ data, update, branch, user, role, rights, sessionToken
           : "expenses pending approval";
     return (
       <button
+        key={item.id}
         className={"navitem" + (main ? " main" : "") + (item.tone ? " toned" : "") + (tab === item.id ? " on" : "")}
         style={item.tone ? { "--nav-tone": item.tone } : undefined}
         title={badgeCount > 0 ? `${item.label}: ${badgeCount} ${badgeLabel}` : item.label}
@@ -9823,7 +9887,7 @@ function AdminWorkspace({ data, update, branch, user, role, rights, sessionToken
       </aside> : null}
       <nav className={"navside" + (navCollapsed ? " collapsed" : "")}>
         <button className="navcollapse" title={navCollapsed ? "Expand menu" : "Collapse menu"} onClick={() => setNavCollapsed((c) => !c)}>{navCollapsed ? <ChevronRight /> : <ChevronLeft />}<span className="navlabel">Collapse</span></button>
-        {NAV_TOP.map((item) => <NavBtn key={item.id} item={item} main />)}
+        {NAV_TOP.map((item) => renderNavButton(item, true))}
         <div className="navdiv" />
         {visibleGroups.map((g) => { const GI = g.icon; const open = navCollapsed || openGroups[g.id]; return (
           <div className="navgrp" key={g.id}>
@@ -9831,10 +9895,10 @@ function AdminWorkspace({ data, update, branch, user, role, rights, sessionToken
               <GI /> <span className="navlabel">{g.label}</span>
               <span className="navsec-chev navlabel">{open ? <ChevronDown /> : <ChevronRight />}</span>
             </button>
-            {open && g.items.map((it) => <NavBtn key={it.id} item={it} />)}
+            {open && g.items.map((item) => renderNavButton(item))}
           </div>); })}
       </nav>
-      <div className="admincontent">
+      <div className="admincontent" aria-busy={workspacePending}>
         {render()}
       </div>
     </div>
@@ -13411,14 +13475,7 @@ function inventorySaveError(error) {
 /* ---- Stock ---- */
 function StockTab({ data, update, branch, onNavigate, onSyncNow }) {
   const cur = data.settings.currency;
-  const [compact, setCompact] = useState(() => window.matchMedia("(max-width: 640px)").matches);
-  useEffect(() => {
-    const media = window.matchMedia("(max-width: 640px)");
-    const updateLayout = () => setCompact(media.matches);
-    media.addEventListener("change", updateLayout);
-    return () => media.removeEventListener("change", updateLayout);
-  }, []);
-  const pageSize = compact ? 16 : STOCK_COUNT_PAGE_SIZE;
+  const pageSize = useCompactStockCount() ? 16 : STOCK_COUNT_PAGE_SIZE;
   const countInputRefs = useRef(new Map());
   const [bId, setBId] = useState(branch.id);
   const [inventoryMode, setInventoryMode] = useState("full");
@@ -13447,6 +13504,7 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow }) {
   const CORRECTION_REASONS = ["Incorrect quantity entered", "Wrong purchase quantity", "Duplicate stock entry", "Wrong opening stock", "Wrong stock count", "Other"];
   const bname = data.branches.find((b) => b.id === bId)?.name || "branch";
   const session = useMemo(() => activeStockCountSession(data, bId), [data.stockCountSessions, bId]);
+  const quickDraft = useMemo(() => activeQuickInventoryDraft(data.stockCountSessions, bId), [data.stockCountSessions, bId]);
   const operator = stockCountOperator(data);
   const liveStock = useCountStockLookup(data, bId);
   const [countPage, setCountPage] = useState(0);
@@ -14090,7 +14148,14 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow }) {
         <div className={"ctile" + (lossValue > 0 ? " warn" : "")}><div className="ic"><TrendingDown /></div><div><div className="cl">Loss &amp; damage</div><div className="cv">{fmt(lossValue, cur)}</div><div className="cs">{lossList.length} write-off{lossList.length === 1 ? "" : "s"}</div></div></div>
       </div>
 
-      {!session ? (
+      {!session && quickDraft ? (
+        <div className="panel fade" style={{ padding: 22 }}>
+          <div className="page-h">
+            <div><div className="title">Quick inventory in progress</div><div className="sub">Started on {stockCountSessionDevice(quickDraft)}</div></div>
+            <button className="btn btn-primary" onClick={() => setInventoryMode("quick")}>Resume quick inventory</button>
+          </div>
+        </div>
+      ) : !session ? (
         <div className="panel fade" style={{ padding: 22 }}>
           <div className="page-h" style={{ marginBottom: 10 }}>
             <div><div className="title" style={{ fontSize: 20 }}>No active stock count</div><div className="sub">Starting a count locks {bname} to one resumable session. Expected quantities are frozen at start.</div></div>
@@ -14103,7 +14168,8 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow }) {
           <div className="page-h" style={{ marginBottom: 12 }}>
             <div>
               <div className="title" style={{ fontSize: 19 }}>{session.code} <span className={"ist " + (session.status === "open" ? "paid" : "open")}>{session.status}</span></div>
-              <div className="sub">Started by {session.startedBy || "Unknown"} - {dt(session.startedAt)} - {bname}</div>
+              <div className="sub">Started by {session.startedBy || "Unknown"} · {dt(session.startedAt)} · {bname}</div>
+              <div className="sub">Started on {stockCountSessionDevice(session)}</div>
             </div>
             <div className="expbtns">
               {session.status === "open" ? <button className="btn xs btn-ghost" onClick={() => setSessionStatus("paused")}><RefreshCw /> Pause</button> : <button className="btn xs btn-primary" onClick={() => setSessionStatus("open")}><RefreshCw /> Resume</button>}
@@ -14125,20 +14191,20 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow }) {
             {[["all", "All"], ["uncounted", "Uncounted"], ["counted", "Counted"], ["variance", "Variances"]].map(([k, l]) => <button key={k} className={"seg" + (filter === k ? " on" : "")} onClick={() => { setFilter(k); setCountPage(0); }}>{l}</button>)}
             <span className="cfilthint">{visibleRows.length} matching · Enter saves and advances</span>
           </div>
-          <div className="tablewrap stock-count-table mobile-full-count">
+          <div className="tablewrap stock-count-table mobile-count-list">
             <table className="tbl"><thead><tr><th>Product</th><th>Expected</th><th>With shops</th><th>Counted</th><th>Variance</th><th>Value</th><th>Final</th></tr></thead>
               <tbody>{pageRows.map((row) => (
                 <tr key={row.productId} className={row.countedQty !== null ? "rowsel" : ""}>
                   <td><div className="nm">{row.product.name}</div><div className="mt2">{row.product.sku} / {row.product.size}</div></td>
-                  <td style={{ fontWeight: 700 }}>{row.expectedQty}</td>
-                  <td style={{ fontWeight: 700, color: row.externalLoanQty ? "var(--accent)" : "var(--muted-2)" }}>{row.externalLoanQty || "-"}</td>
-                  <td><PhysicalCountInput productName={row.product.name}
+                  <td data-count-label="Expected" style={{ fontWeight: 700 }}>{row.expectedQty}</td>
+                  <td data-count-label="With shops" style={{ fontWeight: 700, color: row.externalLoanQty ? "var(--accent)" : "var(--muted-2)" }}>{row.externalLoanQty || "-"}</td>
+                  <td className="count-entry-cell"><PhysicalCountInput productName={row.product.name}
                     inputRef={(node) => { if (node) countInputRefs.current.set(row.productId, node); else countInputRefs.current.delete(row.productId); }}
                     disabled={session.status !== "open"} value={row.countedQty} onSave={(value) => setCount(row.productId, value)}
                     onNext={() => focusCountInput(visibleCountIds[visibleCountIds.indexOf(row.productId) + 1])} /></td>
-                  <td style={{ fontWeight: 700, color: row.varianceQty < 0 ? "var(--danger)" : row.varianceQty > 0 ? "var(--ok)" : "var(--muted-2)" }}>{row.countedQty === null ? "-" : (row.varianceQty > 0 ? "+" : "") + row.varianceQty}</td>
-                  <td className="amt">{fmt(row.valueImpact, cur)}</td>
-                  <td><div className="nm">{row.finalQty === null ? "-" : row.finalQty}</div>{row.soldSince > 0 && <div className="mt2">{row.soldSince} sold after snapshot</div>}</td>
+                  <td data-count-label="Variance" style={{ fontWeight: 700, color: row.varianceQty < 0 ? "var(--danger)" : row.varianceQty > 0 ? "var(--ok)" : "var(--muted-2)" }}>{row.countedQty === null ? "-" : (row.varianceQty > 0 ? "+" : "") + row.varianceQty}</td>
+                  <td className="amt" data-count-label="Value">{fmt(row.valueImpact, cur)}</td>
+                  <td data-count-label="Final"><div className="nm">{row.finalQty === null ? "-" : row.finalQty}</div>{row.soldSince > 0 && <div className="mt2">{row.soldSince} sold after snapshot</div>}</td>
                 </tr>
               ))}
               {visibleRows.length === 0 && <tr><td colSpan="7"><div className="notice">No products match.</div></td></tr>}</tbody></table>
@@ -14338,6 +14404,9 @@ function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, o
   const applyingRef = useRef(false);
   const [bId, setBId] = useState(initialBranchId || branch.id);
   const [q, setQ] = useState("");
+  const compact = useCompactStockCount();
+  const [countPage, setCountPage] = useState(0);
+  const pageSize = 16;
   const [scannerOn, setScannerOn] = useState(true);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [message, setMessage] = useState("");
@@ -14367,7 +14436,9 @@ function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, o
     ? [...selectedProducts, ...matches.filter((p) => !Object.prototype.hasOwnProperty.call(counts, p.id))]
     : selectedProducts;
   const displayedCountIds = displayedProducts.map((product) => product.id);
-  const focusCountInput = useCountInputFocus(countInputRefs, displayedCountIds);
+  const page = Math.min(countPage, Math.max(0, Math.ceil(displayedProducts.length / pageSize) - 1));
+  const pageProducts = compact ? displayedProducts.slice(page * pageSize, (page + 1) * pageSize) : displayedProducts;
+  const focusCountInput = useCountInputFocus(countInputRefs, displayedCountIds, page, compact ? setCountPage : undefined, pageSize);
   const selectedRows = selectedProducts.map((product) => {
     const current = liveStock(product);
     const counted = Number(counts[product.id]);
@@ -14383,7 +14454,7 @@ function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, o
   const persistDraftCount = (productId, countedQty) => update((d) => {
     const sessions = d.stockCountSessions || [];
     const existing = activeQuickInventoryDraft(sessions, bId);
-    const base = existing || createQuickInventoryDraft({ id: uid("qid"), branchId: bId, operator, timestamp: now() });
+    const base = existing || createQuickInventoryDraft({ id: uid("qid"), branchId: bId, operator, startedOnDevice: stockCountDeviceLabel(), timestamp: now() });
     const product = products.find((entry) => entry.id === productId);
     const value = typeof countedQty === "function" ? countedQty(quickInventoryDraftCounts(base)[productId]) : countedQty;
     const next = updateQuickInventoryDraftCount(base, productId, value, operator, now(), product ? liveStock(product) : 0, externalLoanQtyByProduct.get(productId) || 0);
@@ -14538,7 +14609,7 @@ function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, o
         synced: false,
       }));
       const committedSession = {
-        ...(draft || createQuickInventoryDraft({ id: quickInventoryId, branchId: bId, operator, timestamp: ts })),
+        ...(draft || createQuickInventoryDraft({ id: quickInventoryId, branchId: bId, operator, startedOnDevice: stockCountDeviceLabel(), timestamp: ts })),
         id: quickInventoryId,
         code: quickInventoryBatch.code,
         status: "committed",
@@ -14562,7 +14633,7 @@ function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, o
         updatedAt: ts,
       };
       const openingSession = {
-        ...(draft || createQuickInventoryDraft({ id: quickInventoryId, branchId: bId, operator, timestamp: ts })),
+        ...(draft || createQuickInventoryDraft({ id: quickInventoryId, branchId: bId, operator, startedOnDevice: stockCountDeviceLabel(), timestamp: ts })),
         id: quickInventoryId,
         code: quickInventoryBatch.code,
         status: "open",
@@ -14627,10 +14698,10 @@ function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, o
       </div>
 
       {lockedSession ? (
-        <div className="alert" style={{ marginBottom: 14 }}><AlertTriangle /> <div><b>Quick inventory is locked.</b><div>{lockedSession.code} is already {lockedSession.status} for {bname}. Finish or cancel that formal count first.</div></div></div>
+        <div className="alert" style={{ marginBottom: 14 }}><AlertTriangle /> <div><b>Quick inventory is locked.</b><div>{lockedSession.code} is already {lockedSession.status} for {bname}. Started on {stockCountSessionDevice(lockedSession)}. Finish or cancel that formal count first.</div></div></div>
       ) : (
         <div className="notice" style={{ marginBottom: 14, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-          <span>{draft ? "Session saved automatically - " + selectedRows.length + " product(s). You can leave and resume later." : "Counts are saved automatically after you enter the first product."}</span>
+          <span>{draft ? <>Started on <b>{stockCountSessionDevice(draft)}</b> · {selectedRows.length} products counted. Progress saves automatically.</> : "Counts are saved automatically after you enter the first product."}</span>
           {draft && <button className="btn sm btn-ghost" onClick={discardDraft}><Trash2 /> Discard session</button>}
         </div>
       )}
@@ -14650,12 +14721,12 @@ function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, o
           <button className="btn sm btn-primary" disabled={!!lockedSession || !selectedRows.length} onClick={applyCounts}><Check /> Apply selected counts</button>
         </div>
         {externalLoanUnits > 0 && <div className="notice" style={{ margin: "0 18px 12px" }}><ArrowLeftRight /> Products with outside shops are shown separately below and are not counted as cashier shortages.</div>}
-        <div className="tablewrap">
+        <div className="tablewrap mobile-count-list">
           <table className="table">
             <thead><tr><th>Product</th><th>Current</th><th>With shops</th><th style={{ width: 170 }}>Physical count</th><th>Difference</th><th style={{ width: 70 }}></th></tr></thead>
             <tbody>
               {!displayedProducts.length && <tr><td colSpan="6"><div className="empty"><Search /><b>{term ? "No matching products" : "Search or scan a product to begin"}</b><span>Quick inventory changes only the products you count.</span></div></td></tr>}
-              {displayedProducts.map((p) => {
+              {pageProducts.map((p) => {
                 const selected = Object.prototype.hasOwnProperty.call(counts, p.id);
                 const current = liveStock(p);
                 const counted = selected ? Number(counts[p.id]) : null;
@@ -14663,19 +14734,20 @@ function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, o
                 const externalLoanQty = externalLoanQtyByProduct.get(p.id) || 0;
                 return <tr key={p.id}>
                   <td><div className="prodname"><b>{p.name}</b><span>{p.sku}{p.size ? " - " + p.size : ""}</span></div></td>
-                  <td><b>{current}</b></td>
-                  <td><b style={{ color: externalLoanQty ? "var(--accent)" : "var(--muted-2)" }}>{externalLoanQty || "-"}</b></td>
-                  <td><PhysicalCountInput productName={p.name}
+                  <td data-count-label="Current"><b>{current}</b></td>
+                  <td data-count-label="With shops"><b style={{ color: externalLoanQty ? "var(--accent)" : "var(--muted-2)" }}>{externalLoanQty || "-"}</b></td>
+                  <td className="count-entry-cell"><PhysicalCountInput productName={p.name}
                     inputRef={(node) => { if (node) countInputRefs.current.set(p.id, node); else countInputRefs.current.delete(p.id); }}
                     value={selected ? counts[p.id] : ""} disabled={!!lockedSession} onSave={(value) => setCount(p.id, value)}
                     onNext={() => focusCountInput(displayedCountIds[displayedCountIds.indexOf(p.id) + 1])} /></td>
-                  <td><b className={difference === null ? "" : difference < 0 ? "bad" : difference > 0 ? "good" : ""}>{difference === null ? "-" : (difference > 0 ? "+" : "") + difference}</b></td>
+                  <td data-count-label="Difference"><b className={difference === null ? "" : difference < 0 ? "bad" : difference > 0 ? "good" : ""}>{difference === null ? "-" : (difference > 0 ? "+" : "") + difference}</b></td>
                   <td>{selected && <button className="iconbtn" title="Remove from quick inventory" onClick={() => clearSelection(p.id)}><Trash2 /></button>}</td>
                 </tr>;
               })}
             </tbody>
           </table>
         </div>
+        {compact && <StockCountPager total={displayedProducts.length} page={page} onPage={setCountPage} pageSize={pageSize} />}
       </div>
 
       {cameraOpen && (

@@ -6,13 +6,14 @@ export function activeQuickInventoryDraft(sessions, branchId) {
   )) || null;
 }
 
-export function createQuickInventoryDraft({ id, branchId, operator, timestamp }) {
+export function createQuickInventoryDraft({ id, branchId, operator, timestamp, startedOnDevice }) {
   return {
     id,
     kind: "quick",
     branchId,
     status: "draft",
     startedBy: operator,
+    ...(startedOnDevice ? { startedOnDevice } : {}),
     startedAt: timestamp,
     items: [],
     synced: false,
