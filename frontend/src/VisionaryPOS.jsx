@@ -129,7 +129,8 @@ const PROTECTED_STORAGE_KEYS = new Set([STORE_KEY, SESSION_KEY, OUTBOX_KEY, CURS
 // EventSource delivers normal changes immediately. This is only a recovery
 // poll for networks and proxies that drop long-lived connections.
 const REALTIME_SYNC_MS = 2 * 60 * 1000;
-const RESUME_SYNC_STALE_MS = 60 * 1000;
+const DISCONNECTED_SYNC_MS = 15 * 1000;
+const RESUME_SYNC_STALE_MS = 20 * 1000;
 const REALTIME_RECONNECT_MS = 4000;
 // Background replication must never become a long task on the admin UI
 // thread. Financial actions use their own server-authoritative request; this
@@ -879,14 +880,24 @@ async function runMaintenanceService({ data, mode = "light", runSync } = {}) {
   const removeCacheKey = async (key, reason) => {
     if (!key || PROTECTED_STORAGE_KEYS.has(key)) return;
     await kvRemove(key);
+    if (await kvGet(key)) throw new Error("Could not remove cache entry " + key);
     removed.push({ key, reason });
   };
   try {
     const keys = storageKeys();
+    const clearRequested = mode === "clear-cache" || mode === "super-scan";
+    if (clearRequested && typeof window !== "undefined" && window.caches) {
+      const names = await window.caches.keys();
+      for (const name of names.filter((key) => /^visionpos-install-shell-v\d+$/.test(key))) {
+        if (await window.caches.delete(name)) removed.push({ key: name, reason: "install asset cache" });
+      }
+    }
     const staleCutoff = now() - (mode === "deep" ? 7 : 2) * 24 * 60 * 60 * 1000;
     for (const key of keys) {
       if (PROTECTED_STORAGE_KEYS.has(key)) continue;
-      if (key.startsWith("visionary:tmp:")) await removeCacheKey(key, "expired temporary file");
+      if (clearRequested && CACHE_KEY_PREFIXES.some((prefix) => key.startsWith(prefix))) {
+        await removeCacheKey(key, "disposable device cache");
+      } else if (key.startsWith("visionary:tmp:")) await removeCacheKey(key, "expired temporary file");
       else if (key.startsWith("visionary:api-cache:") || key.startsWith("visionary:cache:")) {
         const entry = await loadJson(key, null);
         const ts = Number(entry?.ts || entry?.createdAt || entry?.updatedAt || 0);
@@ -898,8 +909,8 @@ async function runMaintenanceService({ data, mode = "light", runSync } = {}) {
       }
     }
     const barcodeCache = await loadJson(BARCODE_CACHE_KEY, null);
-    if (!barcodeCache || Array.isArray(barcodeCache) || typeof barcodeCache !== "object") {
-      await saveBarcodeCache(data || {});
+    if (clearRequested || !barcodeCache || Array.isArray(barcodeCache) || typeof barcodeCache !== "object") {
+      if (!await saveBarcodeCache(data || {})) throw new Error("Could not save the barcode lookup cache");
       rebuilt.push(BARCODE_CACHE_KEY);
       actions.push("rebuilt barcode/search cache");
     }
@@ -916,7 +927,7 @@ async function runMaintenanceService({ data, mode = "light", runSync } = {}) {
       }
     }
     const outbox = await loadOutbox();
-    if (outbox.length && typeof runSync === "function") {
+    if (!clearRequested && outbox.length && typeof runSync === "function") {
       actions.push("retrying failed sync tasks");
       await runSync({ force: true, source: "maintenance" });
     }
@@ -1166,7 +1177,7 @@ function buildBarcodeCache(data) {
   });
   return cache;
 }
-async function saveBarcodeCache(data) { await saveJson(BARCODE_CACHE_KEY, buildBarcodeCache(data)); }
+async function saveBarcodeCache(data) { return await saveJson(BARCODE_CACHE_KEY, buildBarcodeCache(data)); }
 async function appendBarcodeScanLog(entry) {
   const log = await loadJson(BARCODE_LOG_KEY, []);
   log.unshift({ ...entry, ts: entry.ts || now() });
@@ -4912,6 +4923,7 @@ body{overscroll-behavior:none}
 .dashboard-cloud-health.attention .dashboard-cloud-scanner{background:conic-gradient(#d18a28 var(--cloud-progress),rgba(209,138,40,.13) 0)}
 .dashboard-cloud-scanner-inner{position:relative;z-index:1;width:72px;height:72px;border-radius:50%;display:grid;place-items:center;background:var(--surface);border:1px solid var(--border-soft);font-family:var(--font-mono);font-size:19px;color:var(--accent)}
 .dashboard-cloud-health.attention .dashboard-cloud-scanner-inner{color:#bf7d1c}.dashboard-cloud-scanner-inner svg{width:24px;height:24px}.dashboard-cloud-copy{min-width:0}.dashboard-cloud-copy .eyebrow{display:flex;align-items:center;gap:6px;color:var(--accent);font-size:11px;font-weight:850;text-transform:uppercase;letter-spacing:.09em}.dashboard-cloud-copy .eyebrow svg{width:14px;height:14px}.dashboard-cloud-copy h3{margin:4px 0 0;font-size:17px;letter-spacing:-.02em}.dashboard-cloud-facts{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.dashboard-cloud-facts span{padding:4px 8px;border:1px solid var(--border-soft);border-radius:999px;background:rgba(255,255,255,.34);font-size:11px;color:var(--muted)}.dashboard-cloud-facts b{color:var(--text)}.dashboard-cloud-scanner .spin{animation:ledger-spin .8s linear infinite}
+.dashboard-maintenance-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
 @media (max-width:760px){.dashboard-cloud-health{grid-template-columns:72px minmax(0,1fr);gap:13px;padding:14px}.dashboard-cloud-scanner{width:64px;height:64px}.dashboard-cloud-scanner-inner{width:52px;height:52px;font-size:13px}.dashboard-cloud-scanner-inner svg{width:18px;height:18px}.dashboard-cloud-copy h3{font-size:15px}.dashboard-cloud-facts{margin-top:7px}}
 .dashboard-sales-trend{grid-template-columns:1fr}
 .dcard .ht{display:flex;align-items:center;gap:8px;font-weight:750;font-size:14px;margin-bottom:14px}
@@ -7253,6 +7265,9 @@ export default function VisionPOS() {
   const menuRef = useRef(null);
   const didInitialSync = useRef(false);
   const syncRequestRef = useRef(false);
+  const realtimeConnectedRef = useRef(false);
+  const lastSyncAttemptRef = useRef(0);
+  const maintenanceTaskRef = useRef(null);
   const syncInFlightRef = useRef(false);
   const lastActivityAtRef = useRef(0);
   useEffect(() => { dataRef.current = data; }, [data]);
@@ -7523,9 +7538,14 @@ export default function VisionPOS() {
     saveOutbox([]); saveCursor(0); clearSessionState(); setData(empty); saveData(empty); setSession(null); setMenuOpen(false); setView("adminLogin");
   };
   const runSync = async (opts = {}) => {
-    if (!navigator.onLine || syncInFlightRef.current || !dataRef.current) return;
+    if (!navigator.onLine || !dataRef.current) return;
+    if (syncInFlightRef.current) {
+      if (opts.source === "realtime" || opts.source === "resume") syncRequestRef.current = true;
+      return;
+    }
     syncInFlightRef.current = true;
     syncRequestRef.current = false;
+    lastSyncAttemptRef.current = Date.now();
     setSyncing(true);
     try {
       const transientSyncFailure = (value) => /(?:failed to fetch|networkerror|load failed|network request failed|sync_request_timeout|(?:push|pull)_failed_(?:408|425|429|5\d\d))/i.test(String(value || ""));
@@ -7608,7 +7628,7 @@ export default function VisionPOS() {
         result = await cloudSnapshotData(dataRef.current, { source: "manual-cloud-snapshot-retry" });
       }
       setData(result.data);
-      return true;
+      return !result.status?.error && !result.data?._sync?.cacheWarning;
     } catch (error) {
       setData((cur) => cur ? { ...cur, _sync: { ...(cur._sync || {}), error: error.message } } : cur);
       return false;
@@ -7619,9 +7639,18 @@ export default function VisionPOS() {
   };
   const refreshMaintenance = async () => setMaintenance(await maintenanceSnapshot(dataRef.current));
   const runMaintenance = async (mode = "light") => {
-    const meta = await runMaintenanceService({ data: dataRef.current, mode, runSync });
-    setMaintenance(await maintenanceSnapshot(dataRef.current || { _sync: meta }));
-    return meta;
+    if (maintenanceTaskRef.current) {
+      return { lastError: "Maintenance is already running. Try again when it finishes." };
+    }
+    const task = runMaintenanceService({ data: dataRef.current, mode, runSync });
+    maintenanceTaskRef.current = task;
+    try {
+      const meta = await task;
+      setMaintenance(await maintenanceSnapshot(dataRef.current || { _sync: meta }));
+      return meta;
+    } finally {
+      maintenanceTaskRef.current = null;
+    }
   };
   const refreshEnvironment = async (opts = {}) => {
     try {
@@ -7637,10 +7666,10 @@ export default function VisionPOS() {
     const goOn = () => { setOnline(true); setTimeout(runSync, 400); };
     const goOff = () => setOnline(false);
     const syncVisible = () => {
-      const lastSyncedAt = Number(dataRef.current?.lastSyncedAt || 0);
+      const lastSyncedAt = lastSyncAttemptRef.current;
       const needsRecovery = Boolean(dataRef.current?._sync?.error) || countPending(dataRef.current) > 0;
       if (!document.hidden && navigator.onLine && (needsRecovery || Date.now() - lastSyncedAt >= RESUME_SYNC_STALE_MS)) {
-        setTimeout(() => runSync({ force: true }), 150);
+        setTimeout(() => runSync({ force: true, source: "resume" }), 150);
       }
     };
     window.addEventListener("online", goOn); window.addEventListener("offline", goOff);
@@ -7653,7 +7682,11 @@ export default function VisionPOS() {
     };
   }, []); // eslint-disable-line
   useEffect(() => {
-    const id = setInterval(() => { if (navigator.onLine && !document.hidden) runSync(); }, REALTIME_SYNC_MS);
+    const id = setInterval(() => {
+      if (!navigator.onLine || document.hidden || !syncSessionToken()) return;
+      const interval = realtimeConnectedRef.current ? REALTIME_SYNC_MS : DISCONNECTED_SYNC_MS;
+      if (Date.now() - lastSyncAttemptRef.current >= interval) runSync({ source: "fallback" });
+    }, DISCONNECTED_SYNC_MS);
     return () => clearInterval(id);
   }, []); // eslint-disable-line
   useEffect(() => {
@@ -7678,7 +7711,10 @@ export default function VisionPOS() {
         const url = await syncStreamUrl(streamBranchId);
         if (stopped) return;
         source = new EventSource(url);
-        source.addEventListener("connected", scheduleSync);
+        source.addEventListener("connected", () => {
+          realtimeConnectedRef.current = true;
+          scheduleSync();
+        });
         source.addEventListener("sync", scheduleSync);
         source.addEventListener("kopokopo", (event) => {
           try {
@@ -7687,6 +7723,7 @@ export default function VisionPOS() {
           } catch (_) {}
         });
         source.onerror = () => {
+          realtimeConnectedRef.current = false;
           try { source?.close(); } catch (_) {}
           if (!stopped) reconnectTimer = setTimeout(connect, REALTIME_RECONNECT_MS);
         };
@@ -7698,6 +7735,7 @@ export default function VisionPOS() {
     connect();
     return () => {
       stopped = true;
+      realtimeConnectedRef.current = false;
       clearTimeout(reconnectTimer);
       clearTimeout(syncTimer);
       try { source?.close(); } catch (_) {}
@@ -12630,33 +12668,37 @@ function DashboardCloudHealth({ data, online, maintenance, onSyncAll, onRefreshM
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(100);
   const [lastAction, setLastAction] = useState(0);
+  const [maintenanceResult, setMaintenanceResult] = useState("");
   const m = maintenance || {};
-  const pendingUploads = Number(m.pendingUploads || data?._sync?.outboxLength || 0);
+  const pendingUploads = Number(data?._sync?.outboxLength ?? m.pendingUploads ?? 0);
   const syncError = String(m.syncError || data?._sync?.error || "");
   const attentionNeeded = !online || pendingUploads > 0 || Boolean(syncError || m.cacheWarning || m.repairWarning);
   useEffect(() => {
     if (!busy) setProgress(attentionNeeded ? 28 : 100);
   }, [attentionNeeded, busy]);
   const statusLabel = !online ? "Waiting for connection" : attentionNeeded ? "Cloud check recommended" : "Cloud data verified";
-  const repair = async () => {
-    if (busy) return;
-    if (!online) {
-      setProgress(0);
-      return;
-    }
-    setBusy(true);
+  const repair = async (mode = "super-scan") => {
+    if (busy || (mode === "super-scan" && !online)) return;
+    setBusy(mode);
+    setMaintenanceResult("");
     setProgress(8);
     try {
-      await onRunMaintenance?.("light");
-      setProgress(42);
-      const synced = await onSyncAll?.();
-      if (synced === false) throw new Error("cloud_sync_failed");
-      setProgress(78);
+      const result = await onRunMaintenance?.(mode);
+      if (!result || result.lastError) throw new Error(result?.lastError || "Maintenance could not start.");
+      const cacheSummary = `${result.lastRemoved} cache entries removed. Barcode lookup rebuilt.`;
+      if (mode === "super-scan") {
+        setProgress(45);
+        setMaintenanceResult(cacheSummary + " Checking the cloud workspace…");
+        const synced = await onSyncAll?.();
+        if (!synced) throw new Error(cacheSummary + " Cloud sync did not complete. Check the sync status and retry.");
+      }
       await onRefreshMaintenance?.();
       setProgress(100);
       setLastAction(Date.now());
-    } catch (_) {
+      setMaintenanceResult(cacheSummary + (mode === "super-scan" ? " Cloud workspace refreshed." : ""));
+    } catch (error) {
       setProgress(0);
+      setMaintenanceResult(error.message || "Maintenance did not complete.");
     } finally {
       setBusy(false);
     }
@@ -12665,7 +12707,7 @@ function DashboardCloudHealth({ data, online, maintenance, onSyncAll, onRefreshM
   const scannerLabel = busy ? "Refreshing cloud data" : attentionNeeded ? "Repair and sync cloud data" : "Refresh cloud data";
   return (
     <section className={"dashboard-cloud-health" + (attentionNeeded ? " attention" : "")} aria-label="Cloud health">
-      <button type="button" className="dashboard-cloud-scanner" style={meter} disabled={busy} onClick={repair} aria-label={scannerLabel} title={scannerLabel}>
+      <button type="button" className="dashboard-cloud-scanner" style={meter} disabled={Boolean(busy) || !online} onClick={() => repair()} aria-label={scannerLabel} title={scannerLabel}>
         <div className="dashboard-cloud-scanner-inner">{busy ? <b>{progress}%</b> : attentionNeeded ? <AlertCircle /> : <Check />}</div>
       </button>
       <div className="dashboard-cloud-copy">
@@ -12675,6 +12717,13 @@ function DashboardCloudHealth({ data, online, maintenance, onSyncAll, onRefreshM
           <span><b>{pendingUploads}</b> pending change{pendingUploads === 1 ? "" : "s"}</span>
           <span><b>{lastAction ? "Just now" : (m.lastMode || "Automatic")}</b> safe maintenance</span>
         </div>
+        <div className="dashboard-maintenance-actions">
+          <button type="button" className="btn sm btn-ghost" disabled={Boolean(busy)}
+            onClick={() => repair("clear-cache")}>{busy === "clear-cache" ? "Clearing…" : "Clear device cache"}</button>
+          <button type="button" className="btn sm btn-primary" disabled={Boolean(busy) || !online}
+            onClick={() => repair("super-scan")}>{busy === "super-scan" ? "Scanning…" : "Super system scan"}</button>
+        </div>
+        {maintenanceResult && <p className="mt2" role="status">{maintenanceResult}</p>}
       </div>
     </section>
   );

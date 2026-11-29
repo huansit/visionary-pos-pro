@@ -19,7 +19,7 @@ self.addEventListener("install", (event) => {
 self.addEventListener("activate", (event) => {
   event.waitUntil((async () => {
     const keys = await caches.keys();
-    await Promise.all(keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key)));
+    await Promise.all(keys.filter((key) => key !== CACHE_NAME && /^visionpos-install-shell-v\d+$/.test(key)).map((key) => caches.delete(key)));
     await self.clients.claim();
 
     const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
@@ -49,7 +49,14 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  event.respondWith(caches.match(request).then((cached) => cached || fetch(request)));
+  event.respondWith((async () => {
+    const cache = await caches.open(CACHE_NAME).catch(() => null);
+    const cached = await cache?.match(request).catch(() => null);
+    if (cached) return cached;
+    const response = await fetch(request);
+    if (response.ok) await cache?.put(request, response.clone()).catch(() => {});
+    return response;
+  })());
 });
 
 self.addEventListener("message", (event) => {

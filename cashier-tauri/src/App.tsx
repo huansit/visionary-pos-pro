@@ -76,7 +76,7 @@ const LAST_CATALOG_KEY = "visionpos:cashier:last-catalog:v2";
 // expensive on older terminals and mobile hardware, so resume events only
 // trigger a safety refresh when the cache has genuinely become stale. Live
 // sync-version changes and successful cashier actions still refresh at once.
-const CATALOG_RESUME_REFRESH_MS = 5 * 60 * 1000;
+const CATALOG_RESUME_REFRESH_MS = 30 * 1000;
 const MPESA_BADGE_REFRESH_MS = 60 * 1000;
 const LAST_FINGERPRINT_USER_KEY_PREFIX = "visionpos:cashier:last-fingerprint-user:v1:";
 const UPDATE_LOG_KEY = "visionpos:cashier:update-log:v1";

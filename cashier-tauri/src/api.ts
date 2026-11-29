@@ -9,7 +9,7 @@ declare const __APP_VERSION__: string;
 export const APP_VERSION = __APP_VERSION__;
 
 const RESET_EPOCH_KEY_PREFIX = "visionpos:cashier:reset-epoch:v1:";
-const ACTIVE_SYNC_VERSION_POLL_MS = 10_000;
+const ACTIVE_SYNC_VERSION_POLL_MS = 5_000;
 const BACKGROUND_SYNC_VERSION_POLL_MS = 60_000;
 
 class ApiRequestError extends Error {
