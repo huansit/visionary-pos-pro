@@ -18015,8 +18015,10 @@ function ExpensesTab({ data, update, branch, user, onNavigate, embedded = false 
   const cur = data.settings.currency;
   const allExpenseCategories = expenseCategories(data);
   const recordExpenseCategories = adminExpenseCategories(data);
+  const activeExpenseBranches = data.branches.filter((entry) => entry.active !== false);
   const defaultCategoryId = recordExpenseCategories[0]?.id || "excat_other";
   const [f, setF] = useState({ categoryId: defaultCategoryId, amount: "", note: "", branchId: branch.id });
+  const expenseBranchId = activeExpenseBranches.some((entry) => entry.id === f.branchId) ? f.branchId : "";
   const [period, setPeriod] = useState("30d");
   const [rb, setRb] = useState("all");
   const [rejecting, setRejecting] = useState(null);
@@ -18086,7 +18088,7 @@ function ExpensesTab({ data, update, branch, user, onNavigate, embedded = false 
     .sort((a, b) => (b.decidedAt || b.approvedAt || b.rejectedAt || b.ts || 0) - (a.decidedAt || a.approvedAt || a.rejectedAt || a.ts || 0));
   const total = periodApproved.reduce((s, e) => s + e.amountCents, 0);
   const pendingTotal = visiblePending.reduce((s, e) => s + e.amountCents, 0);
-  const add = () => { const amt = Math.round(parseFloat(f.amount) * 100); if (!amt || amt <= 0) return;
+  const add = () => { if (!expenseBranchId) return; const amt = Math.round(parseFloat(f.amount) * 100); if (!amt || amt <= 0) return;
     const ts = now();
     update((d) => {
       const categories = adminExpenseCategories(d);
@@ -18157,10 +18159,10 @@ function ExpensesTab({ data, update, branch, user, onNavigate, embedded = false 
         <div className="expense-tool-head"><div><div className="sideh">Record expense</div><div className="muted">Add an approved operational expense.</div></div><button type="button" className="iconbtn" title="Close" aria-label="Close expense form" onClick={() => setShowRecordExpense(false)}><X /></button></div>
         <div className="expense-entry-grid">
           <div><label className="label">Category</label><select className="select" value={f.categoryId} onChange={(e) => setF({ ...f, categoryId: e.target.value })}>{recordExpenseCategories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></div>
-          <div><label className="label">Branch</label><select className="select" value={f.branchId} onChange={(e) => setF({ ...f, branchId: e.target.value })}>{data.branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}</select></div>
+          <div><label className="label" htmlFor="expense-entry-branch">Branch</label><select id="expense-entry-branch" className="select" value={expenseBranchId} disabled={!activeExpenseBranches.length} onChange={(e) => setF({ ...f, branchId: e.target.value })}><option value="" disabled>{activeExpenseBranches.length ? "Select active branch" : "No active branches"}</option>{activeExpenseBranches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}</select></div>
           <div><label className="label">Amount ({cur})</label><input className="input" inputMode="decimal" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} placeholder="2000" /></div>
           <div><label className="label">Note</label><input className="input" value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} placeholder="Optional" /></div>
-          <button type="button" className="btn btn-primary" disabled={!recordExpenseCategories.length || Number(f.amount) <= 0} onClick={add}><Check /> Save</button>
+          <button type="button" className="btn btn-primary" disabled={!expenseBranchId || !recordExpenseCategories.length || Number(f.amount) <= 0} onClick={add}><Check /> Save</button>
         </div>
       </div>}
 
