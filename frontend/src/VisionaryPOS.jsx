@@ -14994,6 +14994,9 @@ function StockTabLegacy({ data, update, branch }) {
 }
 function PurchasesTab({ data, update, branch, isAdmin, actor, onNavigate, onSyncNow }) {
   const cur = data.settings.currency;
+  const activePurchaseBranches = data.branches.filter((entry) => entry.active !== false);
+  const canPurchaseFor = (id) => activePurchaseBranches.some((entry) => entry.id === id);
+  const defaultPurchaseBranch = canPurchaseFor(branch.id) ? branch.id : activePurchaseBranches[0]?.id || "";
   const [delConfirm, setDelConfirm] = useState(null); // { mode:"line"|"file", po?, key?, label }
   const [receiptCorrection, setReceiptCorrection] = useState(null);
   const [costRepair, setCostRepair] = useState(null);
@@ -15006,11 +15009,11 @@ function PurchasesTab({ data, update, branch, isAdmin, actor, onNavigate, onSync
   const sp = data.supplierPrices || [];
   const quotesFor = (pid) => sp.filter((x) => x.productId === pid).map((x) => ({ ...x, supplier: data.suppliers.find((s) => s.id === x.supplierId) })).filter((x) => x.supplier).sort((a, b) => a.costCents - b.costCents);
   const recommend = (pid) => quotesFor(pid)[0] || null;
-  const initProd = branchProductsUnique(data, branch.id)[0]?.id || data.products[0]?.id || "";
+  const initProd = defaultPurchaseBranch ? branchProductsUnique(data, defaultPurchaseBranch)[0]?.id || "" : "";
   const rec0 = recommend(initProd);
   const [adding, setAdding] = useState(false);
   const [list, setList] = useState([]); // batch of purchase lines to save at once
-  const [f, setF] = useState({ supplierId: rec0 ? rec0.supplierId : (data.suppliers[0]?.id || ""), productId: initProd, branchId: branch.id, qty: "", cost: rec0 ? String(rec0.costCents / 100) : "", lineTotal: "", amountMode: "unit", received: true });
+  const [f, setF] = useState({ supplierId: rec0 ? rec0.supplierId : (data.suppliers[0]?.id || ""), productId: initProd, branchId: defaultPurchaseBranch, qty: "", cost: rec0 ? String(rec0.costCents / 100) : "", lineTotal: "", amountMode: "unit", received: true });
   const [productQuery, setProductQuery] = useState("");
   const [scannerOn, setScannerOn] = useState(true);
   const [scanCode, setScanCode] = useState("");
@@ -15190,7 +15193,7 @@ function PurchasesTab({ data, update, branch, isAdmin, actor, onNavigate, onSync
   useEffect(() => {
     if (adding && scannerOn) focusPurchaseScan();
   }, [adding, scannerOn]);
-  const create = () => { const { qty, lineTotalCents, unitCostCents: cost } = purchaseDraftAmounts(f); if (!qty || qty <= 0 || lineTotalCents <= 0) return;
+  const create = () => { if (!canPurchaseFor(f.branchId)) return; const { qty, lineTotalCents, unitCostCents: cost } = purchaseDraftAmounts(f); if (!qty || qty <= 0 || lineTotalCents <= 0) return;
     const sup = data.suppliers.find((s) => s.id === f.supplierId); const prod = data.products.find((p) => p.id === f.productId);
     const lbr = f.branchId || branch.id; const ts = now(); const received = f.received;
     update((d) => {
@@ -15219,6 +15222,7 @@ function PurchasesTab({ data, update, branch, isAdmin, actor, onNavigate, onSync
     });
     setF({ ...f, qty: "", cost: "", lineTotal: "", amountMode: "unit" }); setAdding(false); };
   const addToList = () => {
+    if (!canPurchaseFor(f.branchId)) return;
     const { qty, lineTotalCents, unitCostCents: cost } = purchaseDraftAmounts(f);
     if (!qty || qty <= 0 || lineTotalCents <= 0) return;
     const sup = data.suppliers.find((s) => s.id === f.supplierId); const prod = data.products.find((p) => p.id === f.productId);
@@ -15229,7 +15233,8 @@ function PurchasesTab({ data, update, branch, isAdmin, actor, onNavigate, onSync
   const removeFromList = (key) => setList((ls) => ls.filter((l) => l.key !== key));
   const listTotal = list.reduce((s, l) => s + purchaseLineTotalCents(l), 0);
   const saveAll = () => {
-    if (!list.length) return; const ts = now();
+    if (!list.length || list.some((line) => !canPurchaseFor(line.branchId))) return;
+    const ts = now();
     update((d) => {
       let products = [...d.products]; let existingPurchases = [...d.purchases]; const purchases = []; const movements = []; const ohCache = {};
       const batchId = uid("pb");
@@ -15511,6 +15516,7 @@ function PurchasesTab({ data, update, branch, isAdmin, actor, onNavigate, onSync
     return { ...current, branchId, productId, unitCost: decimalText(pendingLineUnitCost(productId, current.supplierId, branchId) / 100) };
   });
   const submitPendingLineAdd = () => {
+    if (!canPurchaseFor(poLineAdd?.branchId)) return setPoLineAddError("Select an active branch.");
     const options = {
       batchId: poLineAdd?.batchId,
       branchId: poLineAdd?.branchId,
@@ -15534,7 +15540,7 @@ function PurchasesTab({ data, update, branch, isAdmin, actor, onNavigate, onSync
     }
   };
   const [plan, setPlan] = useState(null);
-  const [planBranch, setPlanBranch] = useState(branch.id);
+  const [planBranch, setPlanBranch] = useState(defaultPurchaseBranch);
   const [planCoverWeeks, setPlanCoverWeeks] = useState(2);
   const [planMovementFilter, setPlanMovementFilter] = useState("active");
   const [planNote, setPlanNote] = useState("");
@@ -15557,8 +15563,9 @@ function PurchasesTab({ data, update, branch, isAdmin, actor, onNavigate, onSync
       + `Demand is the average per week from the last ${purchaseDemandLookbackDays} days; amounts top stock up to ${coverWeeks} week${coverWeeks === 1 ? "" : "s"} of cover. `
       + `${quoted} item(s) use the cheapest saved supplier quote; the rest use branch average cost.`;
   };
-  const prepare = (bid = branch.id, coverWeeks = planCoverWeeks, movementFilter = planMovementFilter) => {
-    const useBid = bid || branch.id;
+  const prepare = (bid = defaultPurchaseBranch, coverWeeks = planCoverWeeks, movementFilter = planMovementFilter) => {
+    const useBid = canPurchaseFor(bid) ? bid : defaultPurchaseBranch;
+    if (!useBid) return;
     const lines = buildLines(useBid, coverWeeks, movementFilter);
     const branchChanged = useBid !== planBranch;
     setPlanBranch(useBid);
@@ -15582,8 +15589,8 @@ function PurchasesTab({ data, update, branch, isAdmin, actor, onNavigate, onSync
     setLine(line.productId, { supplierId, costCents: quote ? quote.costCents : line.averageCostCents });
   };
   const poFromLine = (l, ts, batch) => { const sup = data.suppliers.find((s) => s.id === l.supplierId); return { id: uid("po"), batchId: batch?.id, batchNo: batch?.no, supplierId: l.supplierId, supplierName: sup?.name || "", productId: l.productId, productName: l.name, qty: l.qty, costCents: l.costCents, lineTotalCents: purchaseLineTotalCents(l), status: "ordered", branchId: planBranch || branch.id, date: todayStr(), ts, updatedAt: ts, receivedAt: null, synced: false }; };
-  const createLine = (line) => { if (!line.qty || line.qty <= 0 || !line.supplierId) return; update((d) => ({ ...d, purchases: [poFromLine(line, now(), { id: uid("pb"), no: nextPurchaseOrderNumber(d.purchases) }), ...d.purchases] })); setPlan((lines) => lines.filter((entry) => entry.productId !== line.productId)); };
-  const createAll = () => { const ts = now(); const valid = selectedPurchaseOrderLines(plan || []).filter((line) => line.supplierId); if (!valid.length) return; update((d) => { const batch = { id: uid("pb"), no: nextPurchaseOrderNumber(d.purchases) }; const pos = valid.map((line) => poFromLine(line, ts, batch)); return { ...d, purchases: [...pos, ...d.purchases] }; }); setPlan(null); setPlanNote(""); setPlanProductId(""); setPlanProductQuery(""); };
+  const createLine = (line) => { if (!canPurchaseFor(planBranch) || !line.qty || line.qty <= 0 || !line.supplierId) return; update((d) => ({ ...d, purchases: [poFromLine(line, now(), { id: uid("pb"), no: nextPurchaseOrderNumber(d.purchases) }), ...d.purchases] })); setPlan((lines) => lines.filter((entry) => entry.productId !== line.productId)); };
+  const createAll = () => { if (!canPurchaseFor(planBranch)) return; const ts = now(); const valid = selectedPurchaseOrderLines(plan || []).filter((line) => line.supplierId); if (!valid.length) return; update((d) => { const batch = { id: uid("pb"), no: nextPurchaseOrderNumber(d.purchases) }; const pos = valid.map((line) => poFromLine(line, ts, batch)); return { ...d, purchases: [...pos, ...d.purchases] }; }); setPlan(null); setPlanNote(""); setPlanProductId(""); setPlanProductQuery(""); };
   const exportPlan = () => {
     const lines = selectedPurchaseOrderLines(plan || []);
     if (!lines.length) return;
@@ -15656,7 +15663,7 @@ function PurchasesTab({ data, update, branch, isAdmin, actor, onNavigate, onSync
             </div>
           </div>
           {scanMsg && <div className="notice" style={{ marginTop: 10 }}>{scanMsg} <button className="linknum" onClick={() => setScanMsg("")} style={{ marginLeft: 8 }}>dismiss</button></div>}
-          <div className="field" style={{ marginTop: 12 }}><label className="label">Branch (stock goes here)</label><select className="select" value={f.branchId} onChange={(e) => { const nextBranch = e.target.value; const nextProduct = branchProductsUnique(data, nextBranch)[0]?.id || ""; setF({ ...f, branchId: nextBranch, productId: nextProduct }); }}>{data.branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}</select></div>
+          <div className="field" style={{ marginTop: 12 }}><label className="label">Branch (stock goes here)</label><select className="select" value={canPurchaseFor(f.branchId) ? f.branchId : ""} onChange={(e) => { const nextBranch = e.target.value; const nextProduct = branchProductsUnique(data, nextBranch)[0]?.id || ""; setF({ ...f, branchId: nextBranch, productId: nextProduct }); }}><option value="" disabled>{activePurchaseBranches.length ? "Select active branch" : "No active branches"}</option>{activePurchaseBranches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}</select></div>
           {rec && (
             <div className="notice" style={{ marginTop: 12 }}>
               Recommended: <b>{rec.supplier.name}</b> at {fmt(rec.costCents, cur)}{qlist.length > 1 ? " · cheapest of " + qlist.length + " quotes" : ""}.{" "}
@@ -15696,7 +15703,7 @@ function PurchasesTab({ data, update, branch, isAdmin, actor, onNavigate, onSync
           <label className="checkrow"><input type="checkbox" checked={f.received} onChange={(e) => setF({ ...f, received: e.target.checked })} /> Items already received — add to stock now</label>
           <div style={{ display: "flex", gap: 10, marginTop: 16 }}>
             <button className="btn btn-ghost" onClick={() => { setAdding(false); setList([]); }}>Cancel</button>
-            <button className="btn btn-primary" onClick={addToList}><Plus /> Add to list</button>
+            <button className="btn btn-primary" disabled={!canPurchaseFor(f.branchId)} onClick={addToList}><Plus /> Add to list</button>
           </div>
           {list.length > 0 && (
             <div style={{ marginTop: 18, borderTop: "1px solid var(--border)", paddingTop: 14 }}>
@@ -15714,7 +15721,7 @@ function PurchasesTab({ data, update, branch, isAdmin, actor, onNavigate, onSync
               </div>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 14 }}>
                 <div className="sub">Total <b style={{ color: "var(--text)", fontSize: 16 }}>{fmtExact(listTotal, cur)}</b> · {list.length} item(s)</div>
-                <button className="btn btn-primary" onClick={saveAll}><Check /> Save all ({list.length})</button>
+                <button className="btn btn-primary" disabled={list.some((line) => !canPurchaseFor(line.branchId))} onClick={saveAll}><Check /> Save all ({list.length})</button>
               </div>
             </div>
           )}</div>
@@ -15727,7 +15734,7 @@ function PurchasesTab({ data, update, branch, isAdmin, actor, onNavigate, onSync
             <button className="iconbtn" title="Close prepared order" onClick={() => { setPlan(null); setPlanNote(""); setPlanProductId(""); setPlanProductQuery(""); }}><X /></button>
           </div>
           <div className="purchase-plan-controls">
-            <label><span>Order for branch</span><select className="select" value={planBranch} onChange={(event) => prepare(event.target.value, planCoverWeeks, planMovementFilter)}>{data.branches.filter((entry) => entry.active !== false).map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></label>
+            <label><span>Order for branch</span><select className="select" value={canPurchaseFor(planBranch) ? planBranch : ""} onChange={(event) => prepare(event.target.value, planCoverWeeks, planMovementFilter)}><option value="" disabled>{activePurchaseBranches.length ? "Select active branch" : "No active branches"}</option>{activePurchaseBranches.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></label>
             <label><span>Order coverage</span><select className="select" value={planCoverWeeks} onChange={(event) => { const weeks = Number(event.target.value); prepare(planBranch, weeks, planMovementFilter); }}>
               <option value={1}>1 week</option><option value={2}>2 weeks</option><option value={4}>4 weeks</option><option value={8}>8 weeks</option>
             </select></label>
@@ -15941,7 +15948,7 @@ function PurchasesTab({ data, update, branch, isAdmin, actor, onNavigate, onSync
             </div>
             <div className="notice" style={{ marginTop: 8 }}>This creates an outstanding line on the same purchase order. Stock is added only after the new line is received.</div>
             <div className="grid2" style={{ marginTop: 14 }}>
-              <div><label className="label">Branch</label><select className="select" value={poLineAdd.branchId} onChange={(event) => { setPoLineAddError(""); updatePendingLineBranch(event.target.value); }}>{data.branches.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></div>
+              <div><label className="label">Branch</label><select className="select" value={canPurchaseFor(poLineAdd.branchId) ? poLineAdd.branchId : ""} onChange={(event) => { setPoLineAddError(""); updatePendingLineBranch(event.target.value); }}><option value="" disabled>{activePurchaseBranches.length ? "Select active branch" : "No active branches"}</option>{activePurchaseBranches.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></div>
               <div><label className="label">Supplier</label><select className="select" value={poLineAdd.supplierId} onChange={(event) => { setPoLineAddError(""); updatePendingLineSupplier(event.target.value); }}>{data.suppliers.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></div>
             </div>
             <div className="field" style={{ marginTop: 12 }}><label className="label">Product</label><select className="select" value={poLineAdd.productId} onChange={(event) => { setPoLineAddError(""); updatePendingLineProduct(event.target.value); }}><option value="">Select product</option>{pendingLineProducts.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></div>
