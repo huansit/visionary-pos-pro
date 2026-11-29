@@ -5829,6 +5829,7 @@ body{overscroll-behavior:none}
 .stock-metrics .ctile .ic{display:none}
 .stock-metrics :is(.cl,.sl,.cs){font-size:11px;line-height:1.25;letter-spacing:normal}
 .stock-metrics :is(.cv,.sv){font-size:15px;line-height:1.25;overflow-wrap:anywhere}
+.stock-files-select{width:auto;max-width:100%;min-width:140px}
 .stock-control .stock-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:8px}
 .stock-toolbar .possearch{flex:1 1 240px;min-width:0}
 .stock-tools{position:relative}
@@ -9698,6 +9699,7 @@ function InsightsTab({ data, online }) {
 }
 function AdminWorkspace({ data, update, branch, user, role, rights, sessionToken, online, onSyncNow, onSyncAll, environment, onRefreshEnvironment, onCleanReset, maintenance, onRefreshMaintenance, onRunMaintenance, deviceTheme, onDeviceThemeChange }) {
   const [tab, setTab] = useState("dashboard");
+  const [stockFile, setStockFile] = useState(null);
   const [workspacePending, startWorkspaceTransition] = useTransition();
   const switchWorkspace = (select) => {
     if (window.matchMedia("(max-width: 760px)").matches) startWorkspaceTransition(select);
@@ -9790,11 +9792,19 @@ function AdminWorkspace({ data, update, branch, user, role, rights, sessionToken
     const content = workspaceRootRef.current?.closest(".content");
     if (content) content.scrollTop = 0;
     switchWorkspace(() => {
+      setStockFile(null);
       setDisabledBranchHistoryId("");
       if (tabId === "invoices") {
         setInvoiceFocus(pendingVoidCount > 0 ? { filter: "void_pending", key: Date.now() } : null);
       }
       setTab(tabId);
+    });
+  };
+  const openStockFiles = (type, branchId) => {
+    if (!canAccess("documents")) return;
+    switchWorkspace(() => {
+      setStockFile({ type, branchId });
+      setTab("documents");
     });
   };
   const navBadgeCount = (itemId) => itemId === "cash"
@@ -9868,7 +9878,7 @@ function AdminWorkspace({ data, update, branch, user, role, rights, sessionToken
       case "glovo": return <GlovoOrdersTab data={data} update={update} />;
       case "pricing": return <PricingTab data={data} update={update} branch={branch} />;
       case "products": return <ProductsTab data={data} update={update} branch={branch} isAdmin={isAdmin} onNavigate={activateWorkspace} />;
-      case "stock": return <StockTab data={data} update={update} branch={branch} onNavigate={activateWorkspace} onSyncNow={onSyncNow} />;
+      case "stock": return <StockTab data={data} update={update} branch={branch} onNavigate={activateWorkspace} onSyncNow={onSyncNow} onOpenStockFiles={canAccess("documents") ? openStockFiles : null} />;
       case "purchases": return <PurchasesTab data={data} update={update} branch={branch} isAdmin={isAdmin} actor={user} onNavigate={activateWorkspace} onSyncNow={onSyncNow} />;
       case "borrowing": return <BorrowingTab data={data} update={update} approver={user} approverRole={role} />;
       case "externalLoans": return <ExternalStockLoansTab data={data} update={update} branch={branch} actor={user} />;
@@ -9879,7 +9889,7 @@ function AdminWorkspace({ data, update, branch, user, role, rights, sessionToken
       case "payments": return <CashierDebtTab data={data} update={update} branch={branch} user={user} />;
       case "expenses": return <FinanceCashWorkspace data={data} update={update} branch={branch} user={user} onNavigate={activateWorkspace} initialView="expenses" canViewCash={isAdmin || hasRight(rights, "cash")} canViewExpenses={isAdmin || hasRight(rights, "expenses")} />;
       case "branches": return <BranchesTab data={data} update={update} canToggle={isAdmin} />;
-      case "documents": return <DocumentsTab data={data} />;
+      case "documents": return <DocumentsTab data={data} initialType={stockFile?.type} initialBranch={stockFile?.branchId} />;
       case "reports": return <ReportsTab key="reports" data={data} initialTab="overview" onOpenCashierCredit={openCashierCreditInvoices} />;
       case "insights": return <InsightsTab data={data} online={online} />;
       case "users": return <UsersTab data={data} update={update} isAdmin={isAdmin} />;
@@ -13501,7 +13511,22 @@ function inventorySaveError(error) {
 }
 
 /* ---- Stock ---- */
-function StockTab({ data, update, branch, onNavigate, onSyncNow }) {
+const STOCK_FILE_TYPES = [
+  ["full-counts", "Full Stock Counts"],
+  ["quick-counts", "Quick Inventory"],
+  ["corrections", "Stock Corrections"],
+];
+
+function StockFilesSelect({ onOpen, branchId }) {
+  if (!onOpen) return null;
+  return <select className="select stock-files-select" aria-label="Open stock records" value=""
+    onChange={(event) => onOpen(event.target.value, branchId)}>
+    <option value="" disabled>Stock records</option>
+    {STOCK_FILE_TYPES.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+  </select>;
+}
+
+function StockTab({ data, update, branch, onNavigate, onSyncNow, onOpenStockFiles }) {
   const cur = data.settings.currency;
   const pageSize = useCompactStockCount() ? 16 : STOCK_COUNT_PAGE_SIZE;
   const countInputRefs = useRef(new Map());
@@ -13708,6 +13733,9 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow }) {
     const logs = rows.map((row) => ({
       id: uid("cl"),
       productId: row.productId,
+      productName: row.product.name,
+      sku: row.product.sku,
+      costCents: branchInventoryCostCents(data, row.product, bId),
       branchId: bId,
       qty: row.countedQty,
       mode: "count",
@@ -14143,12 +14171,12 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow }) {
   };
 
   if (inventoryMode === "quick") {
-    return <QuickInventoryTab data={data} update={update} branch={branch} initialBranchId={bId} onSyncNow={onSyncNow} onBack={(nextBranchId) => { setBId(nextBranchId || bId); setInventoryMode("full"); }} />;
+    return <QuickInventoryTab data={data} update={update} branch={branch} initialBranchId={bId} onSyncNow={onSyncNow} onOpenStockFiles={onOpenStockFiles} onBack={(nextBranchId) => { setBId(nextBranchId || bId); setInventoryMode("full"); }} />;
   }
 
   return (
     <div className="stock-control">
-      <PageHead title="Stock" sub={"Locked stock count sessions & levels - " + bname} />
+      <PageHead title="Stock" sub={"Locked stock count sessions & levels - " + bname} right={<StockFilesSelect onOpen={onOpenStockFiles} branchId={bId} />} />
       <WorkspaceQuickNav label="Inventory" onNavigate={onNavigate} items={[
         { id: "products", label: "Catalog", icon: Tag },
         { id: "purchases", label: "Purchase orders", icon: ShoppingBag },
@@ -14432,7 +14460,7 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow }) {
   );
 }
 
-function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, onBack }) {
+function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, onBack, onOpenStockFiles }) {
   const cur = data.settings.currency;
   const operator = stockCountOperator(data);
   const countInputRefs = useRef(new Map());
@@ -14628,6 +14656,9 @@ function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, o
       const logs = selectedRows.map((row) => ({
         id: uid("cl"),
         productId: row.product.id,
+        productName: row.product.name,
+        sku: row.product.sku,
+        costCents: branchInventoryCostCents(data, row.product, bId),
         branchId: bId,
         qty: row.counted,
         mode: "quick_count",
@@ -14707,7 +14738,10 @@ function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, o
       await removeQueuedSyncEvents((event) => event.type === "stockCountSession" && event.id === quickInventoryId);
       await new Promise((resolve) => setTimeout(resolve, 50));
       void onSyncNow?.({ forceFullPull: true, source: "quick-inventory-commit" })?.catch(console.warn);
-      setReport({ ts, branchName: bname, code: quickInventoryBatch.code, rows: selectedRows, adjustments: syncedAdjustments.length });
+      setReport({
+        ...savedInventoryReport(data, syncedLogs, { ts, branchId: bId, branchName: bname, code: quickInventoryBatch.code, kind: "quick" }),
+        adjustments: syncedAdjustments.length,
+      });
       setQ("");
       const debtCreated = (syncResult.automaticCashierDebtIds || []).length > 0;
       setMessage(quickInventoryBatch.code + " applied. " + syncedAdjustments.length + " catalog adjustment(s) saved to the shared ledger." + (debtCreated ? " The server recorded the linked cashier debt; it can be reversed by correcting this count." : " No shortage debt was created."));
@@ -14721,7 +14755,7 @@ function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, o
 
   return (
     <div className="stock-control">
-      <PageHead title="Quick inventory" sub={"Count selected products only - " + bname} />
+      <PageHead title="Quick inventory" sub={"Count selected products only - " + bname} right={<StockFilesSelect onOpen={onOpenStockFiles} branchId={bId} />} />
       <div className="ptools stock-toolbar">
         <button className="btn sm btn-ghost" onClick={() => onBack(bId)}><ArrowLeft /> Full stock count</button>
         <select className="select" style={{ width: 180 }} value={bId} onChange={(e) => changeBranch(e.target.value)}>
@@ -14799,8 +14833,12 @@ function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, o
         onConfirm={() => { setApplyConfirmation(null); applyCounts(true); }}
       />
       {report && <div className="panel fade" style={{ marginTop: 16 }}>
-        <div className="page-h" style={{ marginBottom: 10 }}><div><div className="title" style={{ fontSize: 18 }}>Quick inventory applied</div><div className="sub">{report.code} - {report.branchName} - {dt(report.ts)}</div></div><button className="iconbtn" onClick={() => setReport(null)}><X /></button></div>
-        <div className="notice">{report.rows.length} product(s) checked. {report.adjustments} product(s) were adjusted; every unselected product was left unchanged.</div>
+        <div className="page-h" style={{ marginBottom: 10 }}><div><div className="title" style={{ fontSize: 18 }}>Quick inventory applied</div><div className="sub">{report.code} - {report.branchName} - {dt(report.ts)}</div></div><div className="expbtns">
+          <button className="btn xs btn-primary" onClick={() => exportDiscrepancy(report, cur, "pdf")}><Download /> Download PDF</button>
+          <button className="btn xs btn-ghost" onClick={() => exportDiscrepancy(report, cur, "print")}><Printer /> Print</button>
+          <button className="iconbtn" onClick={() => setReport(null)} aria-label="Close report"><X /></button>
+        </div></div>
+        <div className="notice">{report.lines.length} product(s) checked. {report.adjustments} product(s) were adjusted; every unselected product was left unchanged.</div>
       </div>}
     </div>
   );
@@ -18484,12 +18522,13 @@ function discrepancyPdfLines(report, cur) {
 // Download / print / export an inventory discrepancy report. kind: "pdf" | "print" | "csv" | "json".
 function exportDiscrepancy(report, cur, kind) {
   if (!report) return;
-  const stamp = "visionary-discrepancy-" + String(report.branchName).replace(/\s+/g, "") + "-" + new Date(report.ts).toISOString().slice(0, 10);
+  const reportTitle = report.title || "Inventory Discrepancy Report";
+  const stamp = (report.code ? "visionary-" + String(report.code).replace(/[^a-zA-Z0-9_-]/g, "-") + "-" : "visionary-discrepancy-") + String(report.branchName).replace(/\s+/g, "") + "-" + new Date(report.ts).toISOString().slice(0, 10);
   const reportLines = report.lines && report.lines.length ? report.lines : report.discrepancies;
   if (kind === "pdf" || kind === "print") {
     const printable = buildReportDocument({
-      title: "Inventory Discrepancy Report",
-      reportName: "Inventory Discrepancy Report",
+      title: reportTitle,
+      reportName: reportTitle,
       branchName: report.branchName,
       generatedBy: "VISIONPOS",
       dateRange: new Date(report.ts).toLocaleString(),
@@ -19721,16 +19760,51 @@ function ReportsTab({ data, initialTab, onOpenCashierCredit }) {
 
 /* ---- Documents (report & document center) ---- */
 const DOC_TYPES = [
-  ["suppliers", "Invoices from Suppliers"], ["sales", "Sales Invoices"], ["inventory", "Inventory Counts"],
+  ["suppliers", "Invoices from Suppliers"], ["sales", "Sales Invoices"], ["inventory", "All Inventory Counts"],
+  ...STOCK_FILE_TYPES.filter(([key]) => key !== "corrections"),
   ["corrections", "Stock Corrections"], ["loss", "Loss & Damage"], ["transfers", "Stock Transfers"], ["expenses", "Expenses"], ["purchases", "Purchase Orders"], ["endofday", "End of Day Closes"],
 ];
 const openMail = (subject, body) => { try { window.open("mailto:?subject=" + encodeURIComponent(subject) + "&body=" + encodeURIComponent(body), "_blank"); } catch (_) {} };
 const openWhatsApp = (text) => { try { window.open("https://wa.me/?text=" + encodeURIComponent(text), "_blank"); } catch (_) {} };
 
-function DocumentsTab({ data }) {
+function savedInventoryReport(data, entries, { branchId, branchName, ts, code, kind, store = data.settings.store }) {
+  const products = new Map(data.products.map((product) => [product.id, product]));
+  const lines = entries.map((entry) => {
+    const product = products.get(entry.productId);
+    const system = Number(entry.system ?? entry.expectedQty ?? 0);
+    const counted = Number(entry.counted ?? entry.countedQty ?? 0);
+    return {
+      id: entry.id || entry.productId,
+      name: entry.productName || product?.name || entry.productId,
+      sku: entry.sku ?? product?.sku ?? "",
+      system,
+      counted,
+      variance: Number(entry.variance ?? entry.varianceQty ?? (counted - system)),
+      costCents: entry.costCents ?? (product ? branchInventoryCostCents(data, product, branchId) : 0),
+      kind: entry.kind || kind || "count",
+    };
+  });
+  const discrepancies = lines.filter((line) => line.variance !== 0);
+  const shortages = discrepancies.filter((line) => line.variance < 0);
+  const overages = discrepancies.filter((line) => line.variance > 0);
+  return {
+    store, branchId, branchName, ts, code, kind, lines, discrepancies,
+    title: kind === "quick" ? "Quick Inventory" : kind === "session" ? "Full Stock Count" : "Inventory Count",
+    varianceUnits: discrepancies.reduce((sum, line) => sum + line.variance, 0),
+    varianceCost: discrepancies.reduce((sum, line) => sum + line.variance * line.costCents, 0),
+    shortUnits: shortages.reduce((sum, line) => sum - line.variance, 0),
+    overUnits: overages.reduce((sum, line) => sum + line.variance, 0),
+    shortCost: shortages.reduce((sum, line) => sum - line.variance * line.costCents, 0),
+    overCost: overages.reduce((sum, line) => sum + line.variance * line.costCents, 0),
+    amendments: lines.filter((line) => line.kind === "amendment").length,
+    applied: discrepancies.length,
+  };
+}
+
+function DocumentsTab({ data, initialType = "suppliers", initialBranch = "all" }) {
   const cur = data.settings.currency;
-  const [type, setType] = useState("suppliers");
-  const [branch, setBranch] = useState("all");
+  const [type, setType] = useState(initialType);
+  const [branch, setBranch] = useState(initialBranch);
   const [start, setStart] = useState("");
   const [end, setEnd] = useState("");
   const [selected, setSelected] = useState(null);
@@ -19772,27 +19846,41 @@ function DocumentsTab({ data }) {
       return { id: i.id, label: i.number, meta: i.customerName + " · " + i.cashier, date: i.date, ts: i.ts, amountCents: i.totalCents,
         detail: [["Invoice", i.number], ["Customer", i.customerName], ["Cashier", i.cashier], ["Branch", bname(i.branchId)], ["Total", fmt(i.totalCents, cur)], ["Paid", fmt(i.paidCents, cur)], ["Outstanding", fmt(voided ? 0 : invOutstanding(i), cur)], ["Status", voided ? "VOIDED" : invStatus(i)], ["Date", i.date]] };
     });
-  } else if (type === "inventory") {
-    eyebrow = "Inventory"; title = "Inventory Count Reports";
-    const groups = {};
-    (data.countLog || []).filter((c) => inRange(c.ts) && inBranch(c.branchId)).forEach((c) => { const k = c.branchId + "|" + c.ts; (groups[k] = groups[k] || []).push(c); });
-    docs = Object.entries(groups).map(([key, entries]) => {
-      const ts = entries[0].ts; const branchId = entries[0].branchId;
-      const lines = entries.map((c) => { const p = prod(c.productId); return { id: c.id, name: p ? p.name : c.productId, sku: p ? p.sku : "", system: c.system, counted: c.counted, variance: c.variance, costCents: p ? branchInventoryCostCents(data, p, branchId) : 0, kind: c.kind }; });
-      const discrepancies = lines.filter((l) => l.variance !== 0);
-      const rep = { store: data.settings.store, branchName: bname(branchId), branchId, ts, lines, discrepancies,
-        varianceUnits: lines.reduce((s, l) => s + l.variance, 0), varianceCost: lines.reduce((s, l) => s + l.variance * l.costCents, 0),
-        shortUnits: discrepancies.filter((l) => l.variance < 0).reduce((s, l) => s - l.variance, 0),
-        overUnits: discrepancies.filter((l) => l.variance > 0).reduce((s, l) => s + l.variance, 0),
-        shortCost: discrepancies.filter((l) => l.variance < 0).reduce((s, l) => s + Math.abs(l.variance * l.costCents), 0),
-        overCost: discrepancies.filter((l) => l.variance > 0).reduce((s, l) => s + l.variance * l.costCents, 0),
-        amendments: lines.filter((l) => l.kind === "amendment").length, applied: discrepancies.length };
-      return { id: key, countReport: rep,
-        label: bname(branchId) + " · " + dt(ts),
-        meta: lines.length + " item(s) counted · " + discrepancies.length + " discrepancy(ies)" + (rep.amendments ? " · " + rep.amendments + " amendment(s)" : ""),
+  } else if (["inventory", "full-counts", "quick-counts"].includes(type)) {
+    eyebrow = "Inventory";
+    title = DOC_TYPES.find(([id]) => id === type)?.[1] || "Inventory Count Reports";
+    const sessions = new Map((data.stockCountSessions || []).map((session) => [session.id, session]));
+    const groups = new Map();
+    for (const entry of data.countLog || []) {
+      const sessionId = entry.stockCountSessionId || entry.quickInventoryId;
+      const key = sessionId ? "session:" + sessionId : `legacy:${entry.branchId}|${entry.ts}`;
+      if (!groups.has(key)) groups.set(key, { entries: [], session: sessions.get(sessionId) });
+      groups.get(key).entries.push(entry);
+    }
+    for (const session of sessions.values()) {
+      const key = "session:" + session.id;
+      if (session.status === "committed" && !groups.has(key)) {
+        groups.set(key, { entries: session.items || [], session });
+      }
+    }
+    docs = Array.from(groups, ([id, { entries, session }]) => {
+      const first = entries[0];
+      const ts = session?.committedAt || first?.ts;
+      const branchId = session?.branchId || first?.branchId;
+      if (!ts || !inRange(ts) || !inBranch(branchId) || !entries.length) return null;
+      const kind = session ? (session.kind === "quick" ? "quick" : "session") : first.kind;
+      if (type === "quick-counts" && kind !== "quick") return null;
+      if (type === "full-counts" && kind === "quick") return null;
+      const rep = savedInventoryReport(data, entries, {
+        branchId, branchName: bname(branchId), ts, kind, code: session?.code || first.quickInventoryCode,
+      });
+      return {
+        id, countReport: rep,
+        label: [rep.title, rep.code, rep.branchName].filter(Boolean).join(" · "),
+        meta: `${rep.lines.length} products counted · ${rep.discrepancies.length} discrepancies`,
         date: dt(ts), ts, amountCents: Math.abs(rep.varianceCost),
-        detail: [["Branch", rep.branchName], ["When", new Date(ts).toLocaleString()], ["Items counted", lines.length], ["Discrepancies", discrepancies.length], ["Amendments", rep.amendments], ["Shortage total", fmt(rep.shortCost, cur)], ["Overage total", fmt(rep.overCost, cur)], ["Net variance value", fmt(rep.varianceCost, cur)]] };
-    });
+      };
+    }).filter(Boolean);
   } else if (type === "corrections") {
     eyebrow = "Inventory"; title = "Stock Correction Records";
     docs = (data.stockMovements || [])
@@ -19856,7 +19944,7 @@ function DocumentsTab({ data }) {
       <PageHead title="Documents" sub="Reports & documents — filter, then open any file to print, download, email or WhatsApp it." />
       <div className="repctrl" style={{ marginBottom: 16 }}>
         <div><label className="label">Document type</label>
-          <select className="select" style={{ minWidth: 210 }} value={type} onChange={(e) => { setType(e.target.value); setSelected(null); }}>{DOC_TYPES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></div>
+          <select className="select" style={{ minWidth: 210 }} value={type} onChange={(e) => { setType(e.target.value); setSelected(null); setPoView(null); setRepView(null); }}>{DOC_TYPES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></div>
         <div><label className="label">Branch</label>
           <select className="select" style={{ minWidth: 180 }} value={branch} onChange={(e) => { setBranch(e.target.value); setSelected(null); setPoView(null); setRepView(null); }}>
             <option value="all">All branches</option>
@@ -19942,9 +20030,10 @@ function DocumentsTab({ data }) {
         return (
           <div className="scrim" onClick={() => setRepView(null)}>
             <div className="modal inventory-report-modal" style={{ maxWidth: 720 }} onClick={(e) => e.stopPropagation()}>
-              <div className="modal-head"><div><div className="sub" style={{ margin: 0 }}>{r.store || "VISIONPOS"} · {r.branchName}</div><div className="title" style={{ fontSize: 18, display: "flex", alignItems: "center", gap: 8 }}><Boxes style={{ width: 18, height: 18 }} /> Inventory Discrepancy Report</div><div className="sub" style={{ marginTop: 2 }}>{dt(r.ts)}</div></div>
+              <div className="modal-head"><div><div className="sub" style={{ margin: 0 }}>{r.store || "VISIONPOS"} · {r.branchName}</div><div className="title" style={{ fontSize: 18, display: "flex", alignItems: "center", gap: 8 }}><Boxes style={{ width: 18, height: 18 }} /> {r.title}</div><div className="sub" style={{ marginTop: 2 }}>{[r.code, dt(r.ts)].filter(Boolean).join(" · ")}</div></div>
                 <div className="expbtns"><button className="btn xs btn-primary" onClick={() => exportDiscrepancy(r, cur, "pdf")}><FileText /> Download PDF (read-only)</button>
                   <button className="btn xs btn-ghost" onClick={() => exportDiscrepancy(r, cur, "print")}><Printer /> Print</button>
+                  <button className="btn xs btn-ghost" onClick={() => exportDiscrepancy(r, cur, "csv")}><Download /> CSV</button>
                   <button className="btn xs btn-ghost" onClick={() => openMail("Inventory Discrepancy Report · " + r.branchName, "Inventory Discrepancy Report — " + r.branchName + " · " + dt(r.ts) + "\n\nItems counted: " + r.lines.length + "\nDiscrepancies: " + r.discrepancies.length + "\nAmendments: " + r.amendments + "\nShortage total: " + fmt(r.shortCost, cur) + "\nOverage total: " + fmt(r.overCost, cur) + "\nNet variance value: " + fmt(r.varianceCost, cur) + "\n\n" + (r.discrepancies.length ? r.discrepancies.map((l) => l.name + ": system " + l.system + ", counted " + l.counted + ", variance " + (l.variance > 0 ? "+" : "") + l.variance).join("\n") : "No discrepancies."))}>Email</button>
                   <button className="iconbtn" onClick={() => setRepView(null)}><X /></button></div></div>
               <div className="stats" style={{ marginTop: 4 }}>
