@@ -10104,3 +10104,17 @@ body {
 
 .stock-count-page-controls,.stock-count-page-controls>div,.stock-count-page-controls label{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .stock-count-page-controls{justify-content:space-between;margin:8px 0;color:#dbe7f4}
+
+.cashier-service-screen > section { width: min(100%, 720px); }
+.cashier-service-screen h1 { font-size: clamp(30px, 5vw, 42px); }
+.cashier-service-screen > section > .cashier-service-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 20px 0 14px; }
+.cashier-service-screen .cashier-service-options button { align-items: flex-start; flex-direction: column; gap: 5px; min-height: 104px; padding: 14px 18px; text-align: left; }
+.cashier-service-options strong { font-size: clamp(23px, 4vw, 32px); line-height: 1.1; }
+.cashier-service-options small { font-size: 15px; font-weight: 650; }
+.cashier-service-screen .service-dine-in { background: #176347; border-color: #176347; color: white; }
+.cashier-service-screen .service-takeaway { background: #9b4215; border-color: #9b4215; color: white; }
+.cashier-service-screen button:focus-visible { outline: 3px solid #345bd5; outline-offset: 3px; }
+.cashier-service-screen .service-sign-out { border-color: transparent; background: transparent; padding-inline: 0; }
+@media (max-width: 390px) {
+  .cashier-service-screen > section > .cashier-service-options { grid-template-columns: 1fr; }
+}

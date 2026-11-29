@@ -844,7 +844,11 @@ export default function App() {
   const pricedProduct = (product: Product) => takeaway
     ? { ...product, priceCents: product.takeawayPriceCents || 0 }
     : product;
-  const cartLines = Object.values(cart).map((line) => ({ ...line, product: pricedProduct(line.product) }));
+  const productsById = useMemo(() => new Map(products.map((product) => [product.id, product])), [products]);
+  const cartLines = Object.values(cart).map((line) => ({
+    ...line,
+    product: pricedProduct(productsById.get(line.product.id) || line.product),
+  }));
   const totalCents = cartLines.reduce((sum, line) => sum + line.qty * line.product.priceCents, 0);
   const itemCount = cartLines.reduce((sum, line) => sum + line.qty, 0);
   const myInvoices = useMemo(() => {
@@ -1442,7 +1446,7 @@ export default function App() {
         const { [productId]: _removed, ...rest } = current;
         return rest;
       }
-      const blocked = delta > 0 ? productSaleBlockReason(pricedProduct(line.product), qty - 1) : "";
+      const blocked = delta > 0 ? productSaleBlockReason(pricedProduct(productsById.get(productId) || line.product), qty - 1) : "";
       if (blocked) {
         setError(blocked);
         setStatus("Sale blocked.");
@@ -1627,16 +1631,22 @@ export default function App() {
   }
 
   if (choosingService) {
-    return <main className="terminal-role-notice">
-      <section>
+    return <main className="terminal-role-notice cashier-service-screen">
+      <section aria-labelledby="cashier-service-title">
         <span>Cape Town</span>
-        <h1>Choose sale service</h1>
-        <p>Dine in uses Cape Town prices. Take away uses Sipcity prices.</p>
-        <div>
-          <button type="button" onClick={() => setServiceType("dine_in")}>Dine in</button>
-          <button type="button" onClick={() => setServiceType("takeaway")}>Take away</button>
-          <button type="button" onClick={() => { void handleLogout(); }}>Sign out</button>
+        <h1 id="cashier-service-title">Choose sale service</h1>
+        <p>Both services use Cape Town stock.</p>
+        <div className="cashier-service-options">
+          <button type="button" className="service-dine-in" onClick={() => setServiceType("dine_in")}>
+            <strong>Dine in</strong>
+            <small>Cape Town prices</small>
+          </button>
+          <button type="button" className="service-takeaway" onClick={() => setServiceType("takeaway")}>
+            <strong>Take away</strong>
+            <small>Sipcity prices</small>
+          </button>
         </div>
+        <button type="button" className="service-sign-out" onClick={() => { void handleLogout(); }}>Sign out</button>
       </section>
     </main>;
   }

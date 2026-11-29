@@ -9,7 +9,7 @@ declare const __APP_VERSION__: string;
 export const APP_VERSION = __APP_VERSION__;
 
 const RESET_EPOCH_KEY_PREFIX = "visionpos:cashier:reset-epoch:v1:";
-const ACTIVE_SYNC_VERSION_POLL_MS = 5_000;
+const ACTIVE_SYNC_VERSION_POLL_MS = 2_000;
 const BACKGROUND_SYNC_VERSION_POLL_MS = 60_000;
 
 class ApiRequestError extends Error {
@@ -61,11 +61,27 @@ export type SyncVersionChange = {
 export function connectSyncStream(terminal: TerminalCredentials, onSync: (change?: SyncVersionChange) => void, onState?: (state: "connected" | "reconnecting") => void) {
   let stopped = false;
   let retryMs = 1200;
-  let lastVersion = 0;
+  let lastVersion: number | null = null;
+  let reconnecting = false;
+  let wake: (() => void) | undefined;
 
-  async function wait(ms: number) {
-    await new Promise((resolve) => window.setTimeout(resolve, ms));
+  function wait(ms: number) {
+    return new Promise<void>((resolve) => {
+      const timer = window.setTimeout(() => finish(), ms);
+      const finish = () => {
+        window.clearTimeout(timer);
+        wake = undefined;
+        resolve();
+      };
+      wake = finish;
+    });
   }
+
+  const resumePolling = () => {
+    if (!document.hidden) wake?.();
+  };
+  document.addEventListener("visibilitychange", resumePolling);
+  window.addEventListener("online", resumePolling);
 
   async function run() {
     while (!stopped) {
@@ -75,21 +91,16 @@ export function connectSyncStream(terminal: TerminalCredentials, onSync: (change
           headers: terminalHeaders(terminal)
         });
         const nextVersion = Number(data.version || 0);
+        if (stopped) return;
         onState?.("connected");
         retryMs = 1000;
-        if (!lastVersion) {
-          lastVersion = nextVersion;
-        } else if (nextVersion && nextVersion !== lastVersion) {
-          lastVersion = nextVersion;
-          onSync(data);
-        }
-        // The desktop terminal uses authenticated request headers, while the
-        // browser EventSource API cannot attach those headers. Keep the
-        // lightweight version check, but do not wake a terminal every three
-        // seconds when no data has changed (especially while it is hidden).
+        if (reconnecting || (lastVersion !== null && nextVersion !== lastVersion)) onSync(data);
+        lastVersion = nextVersion;
+        reconnecting = false;
         await wait(document.hidden ? BACKGROUND_SYNC_VERSION_POLL_MS : ACTIVE_SYNC_VERSION_POLL_MS);
       } catch (_) {
         if (stopped) break;
+        reconnecting = true;
         onState?.("reconnecting");
         await wait(retryMs);
         retryMs = Math.min(retryMs * 1.6, 15000);
@@ -100,6 +111,9 @@ export function connectSyncStream(terminal: TerminalCredentials, onSync: (change
   run();
   return () => {
     stopped = true;
+    wake?.();
+    document.removeEventListener("visibilitychange", resumePolling);
+    window.removeEventListener("online", resumePolling);
   };
 }
 
