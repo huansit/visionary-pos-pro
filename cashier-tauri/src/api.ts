@@ -148,6 +148,14 @@ function terminalHeaders(terminal: TerminalCredentials): HeadersInit {
   };
 }
 
+export function cashierDeviceRepair(terminal: TerminalCredentials, receipt?: { id: string; outcome: "completed" | "failed" }) {
+  return jsonFetch<{ repair?: { id: string; action: "sync" | "cache-sync" } }>("/api/auth/device-repairs/terminal", {
+    method: "POST",
+    headers: terminalHeaders(terminal),
+    body: JSON.stringify(receipt || {}),
+  });
+}
+
 function resetEpochKey(terminal: TerminalCredentials) {
   return `${RESET_EPOCH_KEY_PREFIX}${terminal.uuid}`;
 }

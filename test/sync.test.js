@@ -473,6 +473,28 @@ test("1b. activates a desktop terminal and authenticates sync with terminal head
     });
 });
 
+test("device repairs are delivered only to their target and report completion", async () => {
+  const devices = await withAdminSession(request(app).get("/api/auth/terminals")).expect(200);
+  const browser = devices.body.browserSessions.find((item) => item.accountName);
+  assert.ok(browser);
+  const cases = [
+    ["browser", browser.id, withAdminSession],
+    ["terminal", state.terminal.uuid, (req) => withTerminalAuth(req, state.terminal)],
+  ];
+  for (const [kind, targetId, authenticate] of cases) {
+    const queued = await withAdminSession(request(app).post("/api/auth/device-repairs"))
+      .send({ kind, targetId, action: "cache-sync" }).expect(200);
+    await authenticate(request(app).post("/api/auth/device-repairs/" + kind)).send({}).expect(200)
+      .expect(({ body }) => assert.deepEqual(body.repair, { id: queued.body.id, action: "cache-sync" }));
+    await authenticate(request(app).post("/api/auth/device-repairs/" + kind))
+      .send({ id: queued.body.id, outcome: "completed" }).expect(200);
+    await authenticate(request(app).post("/api/auth/device-repairs/" + kind)).send({}).expect(200)
+      .expect(({ body }) => assert.equal(body.repair, null));
+    await withAdminSession(request(app).get("/api/auth/terminals")).expect(200)
+      .expect(({ body }) => assert.equal(body.latestRepairs[kind + ":" + targetId].status, "completed"));
+  }
+});
+
 test("1c. terminal branch is server-owned and cannot be changed by clients", async () => {
   const activation = await withAdminSession(request(app)
     .post("/api/auth/terminal-activations")

@@ -7651,6 +7651,56 @@ export default function VisionPOS() {
       maintenanceTaskRef.current = null;
     }
   };
+  const repairSessionToken = session?.sessionToken;
+  useEffect(() => {
+    if (!repairSessionToken) return;
+    let stopped = false;
+    let busy = false;
+    let receipt = null;
+    const mailbox = async (body) => {
+      const response = await syncFetch(syncConfig().apiBaseUrl + "/api/auth/device-repairs/browser", {
+        method: "POST", headers: sessionAuthHeaders({ "Content-Type": "application/json" }, repairSessionToken),
+        cache: "no-store", body: JSON.stringify(body),
+      });
+      if (!response.ok) throw new Error("device_repair_unavailable");
+      return response.json();
+    };
+    const check = async () => {
+      if (stopped || busy || !navigator.onLine || document.hidden || syncInFlightRef.current || !dataRef.current) return;
+      busy = true;
+      try {
+        if (!receipt) {
+          const { repair } = await mailbox({});
+          if (!repair || stopped || syncInFlightRef.current || maintenanceTaskRef.current) return;
+          let outcome = "failed";
+          try {
+            const cleanup = repair.action === "cache-sync" ? await runMaintenance("clear-cache") : null;
+            if (!stopped && !cleanup?.lastError && await syncAllCloudSessions()) outcome = "completed";
+          } finally {
+            receipt = { id: repair.id, outcome };
+          }
+        }
+        if (!stopped) {
+          await mailbox(receipt);
+          receipt = null;
+        }
+      } catch (_) {
+        // Retry outstanding work or its acknowledgement when connectivity returns.
+      } finally {
+        busy = false;
+      }
+    };
+    const timer = setInterval(check, 15_000);
+    window.addEventListener("online", check);
+    document.addEventListener("visibilitychange", check);
+    void check();
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+      window.removeEventListener("online", check);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [repairSessionToken]); // eslint-disable-line
   const refreshEnvironment = async (opts = {}) => {
     try {
       const env = opts.session ? await environmentGet() : await environmentPublic();
@@ -19883,6 +19933,49 @@ function PasswordRules({ password, confirm }) {
 function TerminalsTab({ data, isAdmin, branch, online, onSyncAll, onRunMaintenance }) {
   const [terminals, setTerminals] = useState([]);
   const [browserSessions, setBrowserSessions] = useState([]);
+  const [repairs, setRepairs] = useState({});
+  const queueRepair = async (kind, targetId, action) => {
+    setBusy(true);
+    try {
+      await authApi("/api/auth/device-repairs", { kind, targetId, action }, { session: true });
+      await loadTerminals(true);
+      setMsg("Repair queued. The device will pick it up when VisionPOS is online.");
+    } catch (error) {
+      setMsg("Could not queue repair. " + error.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const syncAllDevices = async () => {
+    const targets = [
+      ...browserSessions.map((item) => ({ kind: "browser", targetId: item.id })),
+      ...terminals.filter((item) => item.status === "ACTIVE").map((item) => ({ kind: "terminal", targetId: item.uuid })),
+    ];
+    setBusy(true);
+    let queued = 0;
+    try {
+      for (const target of targets) {
+        try {
+          await authApi("/api/auth/device-repairs", { ...target, action: "sync" }, { session: true });
+          queued += 1;
+        } catch (_) {
+          // Keep queueing for other devices if a session has expired.
+        }
+      }
+      await loadTerminals(true);
+      setMsg(`Sync queued for ${queued} of ${targets.length} devices.`);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const repairActions = (kind, id, available = true) => {
+    const repair = repairs[kind + ":" + id];
+    return <>
+      <button className="btn xs btn-ghost" disabled={busy || !online || !available} onClick={() => queueRepair(kind, id, "sync")}>Repair sync</button>
+      <button className="btn xs btn-ghost" disabled={busy || !online || !available} onClick={() => queueRepair(kind, id, "cache-sync")}>Clear cache and sync</button>
+      {repair && <span role="status">{repair.action === "sync" ? "Sync" : "Cache and sync"} {repair.status}</span>}
+    </>;
+  };
   const [deviceError, setDeviceError] = useState("");
   const [maintenanceAction, setMaintenanceAction] = useState("");
   const [maintenanceMessage, setMaintenanceMessage] = useState("");
@@ -19926,6 +20019,7 @@ function TerminalsTab({ data, isAdmin, branch, online, onSyncAll, onRunMaintenan
       const result = await authGet("/api/auth/terminals", { session: true });
       setTerminals(result.terminals || []);
       setBrowserSessions(result.browserSessions || []);
+      setRepairs(result.latestRepairs || {});
       setDeviceError("");
       if (!silent) setMsg("");
     } catch (error) {
@@ -19971,6 +20065,9 @@ function TerminalsTab({ data, isAdmin, branch, online, onSyncAll, onRunMaintenan
   return (
     <div>
       <PageHead title="Connected devices" sub="The branch selected in the top bar is used for new activation codes. Cashier terminals stay assigned to that branch." />
+      <div className="dashboard-maintenance-actions" style={{ marginBottom: 14 }}>
+        <button className="btn sm btn-primary" disabled={busy || !online || (!browserSessions.length && !terminals.some((item) => item.status === "ACTIVE"))} onClick={syncAllDevices}>Sync all devices</button>
+      </div>
       <div className="panel" style={{ marginBottom: 14 }}>
         <div className="section-title">This device</div>
         <div>{!online ? "Offline" : data._sync?.error ? "Sync needs attention" : data._sync?.outboxLength ? `${data._sync.outboxLength} uploads pending` : data.lastSyncedAt ? "Last synced " + new Date(data.lastSyncedAt).toLocaleString() : "Waiting for first sync"}</div>
@@ -19983,9 +20080,9 @@ function TerminalsTab({ data, isAdmin, branch, online, onSyncAll, onRunMaintenan
       {deviceError && <div className="notice" role="status">{deviceError}</div>}
       <div className="panel" style={{ marginBottom: 14 }}>
         <div className="section-title">Browser sessions</div>
-        <div className="tablewrap"><table><thead><tr><th>Device</th><th>Account</th><th>Activity</th><th>Last seen</th></tr></thead><tbody>
-          {browserSessions.map((item) => <tr key={item.id}><td>{item.deviceName || "Browser"}</td><td>{item.accountName}</td><td>{presence(item.lastSeen)}</td><td>{item.lastSeen ? new Date(item.lastSeen).toLocaleString() : "—"}</td></tr>)}
-          {!browserSessions.length && <tr><td colSpan="4">No active browser sessions.</td></tr>}
+        <div className="tablewrap"><table><thead><tr><th>Device</th><th>Account</th><th>Activity</th><th>Last seen</th><th>Actions</th></tr></thead><tbody>
+          {browserSessions.map((item) => <tr key={item.id}><td>{item.deviceName || "Browser"}</td><td>{item.accountName}</td><td>{presence(item.lastSeen)}</td><td>{item.lastSeen ? new Date(item.lastSeen).toLocaleString() : "—"}</td><td>{repairActions("browser", item.id)}</td></tr>)}
+          {!browserSessions.length && <tr><td colSpan="5">No active browser sessions.</td></tr>}
         </tbody></table></div>
       </div>
       <div className="addpanel fade" style={{ marginBottom: 14 }}>
@@ -20013,6 +20110,7 @@ function TerminalsTab({ data, isAdmin, branch, online, onSyncAll, onRunMaintenan
               <td>{t.appVersion || "-"}</td>
               <td>{presence(t.lastSeen)}{t.lastSeen && <div className="muted">{new Date(t.lastSeen).toLocaleString()}</div>}</td>
               <td style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                {repairActions("terminal", t.uuid, t.status === "ACTIVE")}
                 <button className="btn xs btn-ghost" disabled={busy} onClick={() => { const name = prompt("Rename terminal", t.terminalName || ""); if (name) updateTerminal(t, { terminalName: name }); }}><Edit /> Rename</button>
                 {t.status === "ACTIVE" ? <button className="btn xs btn-ghost" disabled={busy} onClick={() => updateTerminal(t, { action: "disable" })}><X /> Disable</button> : <button className="btn xs btn-ghost" disabled={busy || t.status === "REVOKED"} onClick={() => updateTerminal(t, { action: "activate" })}><Check /> Enable</button>}
                 <button className="btn xs btn-ghost" disabled={busy || t.status === "REVOKED"} onClick={() => updateTerminal(t, { action: "revoke" })}><Trash2 /> Revoke</button>

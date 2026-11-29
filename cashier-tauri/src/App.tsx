@@ -46,6 +46,7 @@ import {
   applySupervisorStockCount,
   clearFingerprintTemplateCache,
   connectSyncStream,
+  cashierDeviceRepair,
   dedupeCatalogProducts,
   type SyncVersionChange,
   loginCashier,
@@ -1131,6 +1132,32 @@ export default function App() {
 
   useEffect(() => {
     if (!terminal) return;
+    let stopped = false;
+    let checkingRepair = false;
+    let receipt: { id: string; outcome: "completed" | "failed" } | undefined;
+    const checkRepair = async () => {
+      if (stopped || checkingRepair || !navigator.onLine || catalogSyncInFlight.current) return;
+      checkingRepair = true;
+      try {
+        if (!receipt) {
+          const { repair } = await cashierDeviceRepair(terminal);
+          if (!repair || stopped || catalogSyncInFlight.current) return;
+          const synced = await refreshCatalog(terminal, { silent: true });
+          if (synced && repair.action === "cache-sync") clearFingerprintTemplateCache();
+          receipt = { id: repair.id, outcome: synced ? "completed" : "failed" };
+        }
+        if (!stopped) {
+          await cashierDeviceRepair(terminal, receipt);
+          receipt = undefined;
+        }
+      } catch {
+        // Retry outstanding work or its acknowledgement on the next poll.
+      } finally {
+        checkingRepair = false;
+      }
+    };
+    const repairTimer = window.setInterval(checkRepair, 15_000);
+    void checkRepair();
     const syncQuietly = () => refreshCatalog(terminal, { silent: true });
     const syncIfCatalogIsStale = () => {
       if (Date.now() - catalogLastRefreshAt.current >= CATALOG_RESUME_REFRESH_MS) {
@@ -1155,6 +1182,8 @@ export default function App() {
     window.addEventListener("online", onOnline);
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
+      stopped = true;
+      window.clearInterval(repairTimer);
       disconnectStream();
       window.clearTimeout(realtimeTimer);
       window.removeEventListener("focus", onFocus);
@@ -1287,15 +1316,17 @@ export default function App() {
   }, [account?.id, sessionToken]);
 
   async function refreshCatalog(nextTerminal = terminal, options: { silent?: boolean } = {}) {
-    if (!nextTerminal) return;
+    if (!nextTerminal) return false;
     if (catalogSyncInFlight.current) {
       catalogSyncPending.current = true;
-      return;
+      return false;
     }
     catalogSyncInFlight.current = true;
+    let synced = false;
     try {
       do {
         catalogSyncPending.current = false;
+        synced = false;
         try {
           if (!options.silent) setStatus("Syncing products...");
           const pulled = await pullCatalog(nextTerminal);
@@ -1338,15 +1369,17 @@ export default function App() {
           catalogLastRefreshAt.current = Date.now();
           setStatus(`Connected. Synced ${pulled.products.length} products, ${effectiveInvoices.length} invoices and ${pulled.stockTransferRequests.length} transfer requests.`);
           setError("");
+          synced = true;
         } catch (err) {
           if (isTerminalRegistrationError(err)) {
             await resetInvalidTerminalRegistration();
-            return;
+            return false;
           }
           if (!options.silent) setStatus("Using last cached catalog.");
           setError(String(err));
         }
       } while (catalogSyncPending.current);
+      return synced;
     } finally {
       catalogSyncInFlight.current = false;
     }

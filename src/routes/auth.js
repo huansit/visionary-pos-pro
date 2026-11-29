@@ -2,7 +2,7 @@ import { Router } from "express";
 import bcrypt from "bcryptjs";
 import crypto from "node:crypto";
 import { isMySql, q } from "../db.js";
-import { requireAdminOrSupervisor, requireDevice, requireOwnerOrAdmin, touchTerminalPresence } from "../auth.js";
+import { requireAdminOrSupervisor, requireDevice, requireOwnerOrAdmin, requireUserSession, touchTerminalPresence } from "../auth.js";
 import { ensureEnvironmentSchema, getActiveEnvironmentMode, sameEnvironment } from "../environment.js";
 import { signDeviceToken, verifyDeviceToken } from "../token.js";
 import { generateCode, normalizeTarget, sendPasswordResetEmail, sendVerificationCode, validTarget } from "../verification.js";
@@ -776,6 +776,74 @@ router.post("/terminals/activate", async (req, res) => {
   }
 });
 
+let deviceRepairSchema;
+function ensureDeviceRepairSchema() {
+  deviceRepairSchema ||= q(`CREATE TABLE IF NOT EXISTS device_repairs (
+    id VARCHAR(64) PRIMARY KEY,
+    target_key VARCHAR(255) NOT NULL,
+    environment VARCHAR(16) NOT NULL,
+    action VARCHAR(24) NOT NULL,
+    requested_at BIGINT NOT NULL,
+    completed_at BIGINT,
+    outcome VARCHAR(16)
+  )`).catch((error) => {
+    deviceRepairSchema = null;
+    throw error;
+  });
+  return deviceRepairSchema;
+}
+
+const DEVICE_REPAIR_TTL = 24 * 60 * 60 * 1000;
+async function deviceRepairMailbox(req, res, next) {
+  try {
+    await ensureDeviceRepairSchema();
+    const target = req.sessionId ? `browser:${req.sessionId}` : `terminal:${req.terminalUuid || ""}`;
+    if (target === "terminal:") return res.status(403).json({ error: "registered_terminal_required" });
+    const environment = await getActiveEnvironmentMode();
+    const now = Date.now();
+    const id = String(req.body?.id || "");
+    if (id) {
+      const outcome = req.body?.outcome;
+      if (!["completed", "failed"].includes(outcome)) return res.status(400).json({ error: "invalid_repair_outcome" });
+      await q(`UPDATE device_repairs SET completed_at = $1, outcome = $2
+        WHERE id = $3 AND target_key = $4 AND environment = $5 AND completed_at IS NULL`, [now, outcome, id, target, environment]);
+      return res.json({ ok: true });
+    }
+    const result = await q(`SELECT id, action FROM device_repairs
+      WHERE target_key = $1 AND environment = $2 AND completed_at IS NULL AND requested_at > $3
+      ORDER BY requested_at ASC, id ASC LIMIT 1`, [target, environment, now - DEVICE_REPAIR_TTL]);
+    return res.json({ repair: result.rows[0] || null });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+router.post("/device-repairs/browser", requireUserSession, deviceRepairMailbox);
+router.post("/device-repairs/terminal", requireDevice, deviceRepairMailbox);
+router.post("/device-repairs", requireOwnerOrAdmin, async (req, res, next) => {
+  try {
+    await ensureDeviceRepairSchema();
+    const { kind, targetId, action } = req.body || {};
+    if (!["browser", "terminal"].includes(kind) || typeof targetId !== "string" || !targetId || targetId.length > 128
+      || !["sync", "cache-sync"].includes(action)) return res.status(400).json({ error: "invalid_device_repair" });
+    const environment = await getActiveEnvironmentMode();
+    const targetQuery = kind === "browser"
+      ? "SELECT id FROM user_sessions WHERE id = $1 AND environment = $2 AND terminal_uuid IS NULL AND is_active = true AND expires_at > now()"
+      : "SELECT terminal_uuid FROM devices WHERE terminal_uuid = $1 AND environment = $2 AND revoked_at IS NULL AND LOWER(status) = 'active'";
+    if (!(await q(targetQuery, [targetId, environment])).rows.length) return res.status(404).json({ error: "device_unavailable" });
+    const now = Date.now();
+    const target = `${kind}:${targetId}`;
+    const existing = await q(`SELECT id FROM device_repairs WHERE target_key = $1 AND environment = $2
+      AND action = $3 AND completed_at IS NULL AND requested_at > $4 LIMIT 1`, [target, environment, action, now - DEVICE_REPAIR_TTL]);
+    if (existing.rows.length) return res.json({ id: existing.rows[0].id });
+    const id = crypto.randomUUID();
+    await q("INSERT INTO device_repairs (id, target_key, environment, action, requested_at) VALUES ($1, $2, $3, $4, $5)", [id, target, environment, action, now]);
+    return res.json({ id });
+  } catch (error) {
+    return next(error);
+  }
+});
+
 router.get("/terminals", requireOwnerOrAdmin, async (_req, res) => {
   await ensureAuthSchema();
   const result = await q(
@@ -796,12 +864,20 @@ router.get("/terminals", requireOwnerOrAdmin, async (_req, res) => {
     `SELECT s.id, s.device_name AS ${isMySql ? "deviceName" : '"deviceName"'}, s.last_seen AS ${isMySql ? "lastSeen" : '"lastSeen"'},
             c.name AS ${isMySql ? "accountName" : '"accountName"'}, c.branch_id AS ${isMySql ? "branchId" : '"branchId"'}
        FROM user_sessions s JOIN credentials c ON c.id = s.user_id
-      WHERE s.is_active = true AND s.expires_at > CURRENT_TIMESTAMP
+      WHERE s.is_active = true AND s.expires_at > now()
         AND s.terminal_uuid IS NULL AND s.environment = $1
       ORDER BY s.last_seen DESC`,
     [await getActiveEnvironmentMode()]
   );
+  await ensureDeviceRepairSchema();
+  const repairs = await q(`SELECT target_key, outcome, action FROM device_repairs WHERE environment = $1 AND requested_at > $2
+    ORDER BY requested_at DESC, id DESC`, [await getActiveEnvironmentMode(), Date.now() - DEVICE_REPAIR_TTL]);
+  const latestRepairs = {};
+  for (const repair of repairs.rows) {
+    latestRepairs[repair.target_key] ??= { action: repair.action, status: repair.outcome || "queued" };
+  }
   res.json({
+    latestRepairs,
     terminals: result.rows.map((row) => ({ ...row, status: terminalStatus(row.status) })),
     browserSessions: browserSessions.rows,
   });
