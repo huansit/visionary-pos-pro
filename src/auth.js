@@ -110,8 +110,8 @@ async function requireTerminalHeaders(req) {
   return terminal;
 }
 
-export async function loadUserSession(token) {
-  if (!token) return null;
+export async function loadUserSession(token, { capeTownCashier = false } = {}) {
+  if (!token || String(token).startsWith("vpc_") !== capeTownCashier) return null;
   await ensureEnvironmentSchema();
   const activeEnvironment = await getActiveEnvironmentMode();
   const result = await q(
@@ -148,12 +148,14 @@ export async function loadUserSession(token) {
       return null;
     }
   }
-  await q(
-    isMySql
-      ? "UPDATE user_sessions SET last_seen = NOW(), expires_at = DATE_ADD(NOW(), INTERVAL $2 DAY) WHERE id = $1"
-      : "UPDATE user_sessions SET last_seen = now(), expires_at = now() + ($2 || ' days')::interval WHERE id = $1",
-    [row.session_id ?? row.sessionId, SESSION_DAYS]
-  );
+  if (!capeTownCashier) {
+    await q(
+      isMySql
+        ? "UPDATE user_sessions SET last_seen = NOW(), expires_at = DATE_ADD(NOW(), INTERVAL $2 DAY) WHERE id = $1"
+        : "UPDATE user_sessions SET last_seen = now(), expires_at = now() + ($2 || ' days')::interval WHERE id = $1",
+      [row.session_id ?? row.sessionId, SESSION_DAYS]
+    );
+  }
   return { sessionId: row.session_id ?? row.sessionId, account: publicAccount(row) };
 }
 

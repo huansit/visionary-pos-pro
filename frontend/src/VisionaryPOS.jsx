@@ -6086,6 +6086,23 @@ body{overscroll-behavior:none}
 .emergency-products{display:grid;gap:6px;max-height:34vh;overflow:auto}
 .emergency-products .btn{justify-content:space-between;min-height:44px;height:auto;white-space:normal;text-align:left}
 .emergency-products .btn span:last-child{text-align:right;flex-shrink:0}
+.cape-login{min-height:100dvh;display:grid;grid-template-columns:1fr 1fr;color:#f8fafc;background:radial-gradient(ellipse at 15% 25%,#183751,transparent 50%),#0b1424}
+.cape-login-brand,.cape-login-stage{display:flex;align-items:center;justify-content:center;padding:clamp(20px,5vw,64px)}
+.cape-login-stage{border-left:1px solid #283548;background:#0c1525aa}
+.cape-login-brand strong{display:block;font-size:clamp(36px,6vw,78px);letter-spacing:-.055em;line-height:1}
+.cape-login-mark{display:grid;place-items:center;width:56px;height:56px;border-radius:17px;margin-bottom:17px;background:linear-gradient(135deg,#77b8ff,#51e0ba);color:#0c1a2a;font-size:34px;font-weight:900}
+.cape-login-brand p,.cape-login-card p{color:#a7b6cc;margin:8px 0 0}
+.cape-login-card{width:min(100%,460px);padding:clamp(20px,4vw,36px);border:1px solid #35435a;border-radius:22px;background:#141f33;box-shadow:0 20px 60px #05091366}
+.cape-login-card h1{margin:6px 0 0;font-size:clamp(25px,4vw,34px);letter-spacing:-.04em}
+.cape-login-card .eyebrow{color:#8dc6ff}
+.cape-login-form{display:grid;gap:14px;margin-top:22px}
+.cape-login-form label{display:grid;gap:6px;color:#dbe5f4;font-weight:650}
+.cape-login-input{display:flex;align-items:center;gap:10px;min-height:48px;padding:0 12px;border:1px solid #506079;border-radius:10px;background:#0c1628;color:#acc3e1}
+.cape-login-input:focus-within{outline:2px solid #80baff;outline-offset:1px}
+.cape-login-input input{width:100%;min-width:0;min-height:46px;border:0;outline:0;background:transparent;color:#f8fafc;font:inherit;font-size:16px}
+.cape-login-form .btn{min-height:48px;justify-content:center;background:#83c4ff;color:#0b1828;font-weight:800}
+.cape-login-form [role=alert]{color:#ffc0c1;margin:0}
+@media(max-width:680px){.cape-login{grid-template-columns:1fr;align-content:start}.cape-login-brand{justify-content:flex-start;padding-bottom:12px}.cape-login-brand strong{font-size:34px}.cape-login-mark{height:40px;width:40px;font-size:24px;margin-bottom:8px}.cape-login-brand p{display:none}.cape-login-stage{border:0;background:none;padding-top:8px}}
 @media(max-width:640px){
   .mobile-count-list{overflow:visible;border:0}
   .mobile-count-list :is(.tbl,.table){display:block;min-width:0;width:100%}
@@ -7563,7 +7580,7 @@ function EnvironmentBadge({ mode, compact }) {
 /*  App                                                               */
 /* ================================================================== */
 export default function VisionPOS() {
-  return new URLSearchParams(window.location.search).get("cashier") === "emergency"
+  return ["cape-town", "emergency"].includes(new URLSearchParams(window.location.search).get("cashier"))
     ? <EmergencyCashier /> : <VisionPOSWorkspace />;
 }
 
@@ -7593,8 +7610,10 @@ function EmergencyCashier() {
     .some((value) => String(value || "").toLowerCase().includes(query.trim().toLowerCase()))).slice(0, 40);
   const requestKey = (id) => "visionpos:emergency-checkout:" + id;
   const describe = (error) => ({
-    emergency_access_unavailable: "Emergency access is off, expired, or unavailable for this account.",
-    invalid_credentials: "Check your cashier email or phone number and password.",
+    emergency_access_unavailable: "Cape Town Cashier access is off, expired, or unavailable for this account.",
+    invalid_credentials: "Check your employee number and PIN.",
+    employee_number_and_pin_required: "Enter your employee number and PIN.",
+    cape_town_login_rate_limited: "Too many sign-in attempts. Wait 15 minutes before trying again.",
     insufficient_role: "Sign in with an approved cashier account.",
     emergency_stock_changed: "Available stock changed. Review your cart and try again.",
     emergency_price_changed: "The price changed or is below cost. Review the current prices before retrying.",
@@ -7624,7 +7643,7 @@ function EmergencyCashier() {
     setBusy(true);
     setMessage("");
     try {
-      const login = await cloudLogin({ identifier: fields.get("identifier"), password: fields.get("password") });
+      const login = await authApi("/api/auth/cape-town-cashier/login", { identifier: fields.get("identifier"), pin: fields.get("pin") });
       if (!login.sessionToken || login.account?.kind !== "cashier") throw new Error("insufficient_role");
       let saved = null;
       try { saved = JSON.parse(sessionStorage.getItem(requestKey(login.account.id)) || "null"); } catch (_) {}
@@ -7674,9 +7693,32 @@ function EmergencyCashier() {
       setMessage(describe(error));
     } finally { requestInFlight.current = false; setBusy(false); }
   };
+  if (!account) return <main className="vpos cape-login"><style>{css}</style>
+    <div className="cape-login-brand"><div>
+      <span className="cape-login-mark" aria-hidden="true">V</span>
+      <strong>VisionPOS</strong><p>Cape Town</p>
+    </div></div>
+    <div className="cape-login-stage">
+      <section className="cape-login-card" aria-labelledby="cape-login-title">
+        <div className="eyebrow">Cape Town Cashier</div>
+        <h1 id="cape-login-title">Cashier sign in</h1>
+        <p>Use the employee number and PIN from your cashier app.</p>
+        <form className="cape-login-form" onSubmit={login}>
+          <label>Employee number<span className="cape-login-input"><CreditCard aria-hidden="true" size={19} />
+            <input name="identifier" required autoComplete="username" maxLength={120} />
+          </span></label>
+          <label>PIN<span className="cape-login-input"><Lock aria-hidden="true" size={19} />
+            <input name="pin" type="password" inputMode="numeric" autoComplete="current-password" required pattern="[0-9]{4}" maxLength={4} />
+          </span></label>
+          {message && <p role="alert">{message}</p>}
+          <button className="btn" disabled={busy}><ShieldCheck aria-hidden="true" size={19} />{busy ? "Signing in…" : "Sign in with PIN"}</button>
+        </form>
+      </section>
+    </div>
+  </main>;
   return <main className="vpos emergency-cashier"><style>{css}</style>
     <div className="panel emergency-access">
-      <h1>Emergency Cashier</h1>
+      <h1>Cape Town Cashier</h1>
       {account && <div className="emergency-toolbar">
         <span>{account.name} · {catalog?.branchName || "Cape Town"}{catalog ? " · Until " + dt(catalog.expiresAt) : ""}</span>
         <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => {
@@ -7686,11 +7728,7 @@ function EmergencyCashier() {
       </div>}
       {message && <p role="alert">{message}</p>}
       {receipt && <p role="status"><b>{receipt.number}</b> · {fmt(receipt.totalCents, "KES")} · {receipt.paidCents ? "Cash paid" : "Unpaid invoice"}</p>}
-      {!account ? <form className="emergency-fields" onSubmit={login}>
-        <label>Email or phone<input className="input" name="identifier" required autoComplete="username" /></label>
-        <label>Password<input className="input" name="password" type="password" required autoComplete="current-password" /></label>
-        <button className="btn btn-primary" disabled={busy}>Sign in</button>
-      </form> : <form className="emergency-fields" onSubmit={submit}>
+      <form className="emergency-fields" onSubmit={submit}>
         {pending ? <p>Retry the pending sale to check whether the server saved it.</p> : catalog && <>
           {catalog.takeaway && <label>Service<select className="select" value={service} disabled={lines.length > 0 || busy}
             onChange={(event) => setService(event.target.value)} required>
@@ -7725,7 +7763,7 @@ function EmergencyCashier() {
           {busy ? "Checking sale…" : pending ? "Retry pending sale" : "Save sale · " + fmt(total, "KES")}
         </button>}
         {!pending && <button type="button" className="btn btn-ghost" onClick={() => loadCatalog().then(() => setMessage("")).catch((error) => setMessage(describe(error)))}>Refresh stock</button>}
-      </form>}
+      </form>
     </div>
     {scanner && <CameraBarcodeScanner onClose={() => setScanner(false)} onScan={(barcode) => {
       const product = products.find((p) => productMatchesBarcode(p, barcode));
@@ -17178,16 +17216,16 @@ function EmergencyCashierAccess({ branch, data, update }) {
       const result = await authApi("/api/sync/emergency-cashier/access", { cashierIds: availableIds, minutes: duration }, { session: true });
       update((current) => ({ ...current, branches: current.branches.map((entry) => entry.id === branch.id
         ? { ...entry, ...result.branch, synced: true } : entry) }), { skipSync: true });
-      setMessage(duration ? "Emergency access enabled." : "Emergency access ended.");
+      setMessage(duration ? "Cape Town Cashier access enabled." : "Cape Town Cashier access ended.");
     } catch (error) {
-      setMessage(error.message === "emergency_cashier_password_required"
-        ? "Each selected cashier needs an active account with a password and an email or phone number." : "Could not update emergency access.");
+      setMessage(error.message === "cape_town_cashier_pin_required"
+        ? "Each selected cashier needs an active account with a cashier PIN." : "Could not update Cape Town Cashier access.");
     } finally { setBusy(false); }
   };
   return <details className="panel emergency-access">
-    <summary>Emergency Cashier · {branch.name}</summary>
+    <summary>Cape Town Cashier</summary>
     <div className="sub">{branch.emergencyCashierUntil > Date.now() ? "Enabled until " + dt(branch.emergencyCashierUntil) : "Access is off"}</div>
-    <a href="?cashier=emergency" target="_blank" rel="noreferrer">Open browser cashier</a>
+    <a href="?cashier=cape-town" target="_blank" rel="noreferrer">Open Cape Town Cashier</a>
     <div className="fridge-product-options">
       {cashiers.map((cashier) => <label key={cashier.id}>
         <input type="checkbox" disabled={busy} checked={cashierIds.includes(cashier.id)} onChange={(event) => {
@@ -17197,10 +17235,10 @@ function EmergencyCashierAccess({ branch, data, update }) {
       </label>)}
     </div>
     <div className="expbtns">
-      <select className="select" aria-label="Emergency access duration" value={minutes} onChange={(event) => setMinutes(Number(event.target.value))}>
+      <select className="select" aria-label="Cashier access duration" value={minutes} onChange={(event) => setMinutes(Number(event.target.value))}>
         <option value={60}>1 hour</option><option value={120}>2 hours</option><option value={240}>4 hours</option><option value={480}>8 hours</option>
       </select>
-      <button className="btn btn-primary" disabled={busy || branch.active === false || !availableIds.length} onClick={() => save(minutes)}>Enable emergency access</button>
+      <button className="btn btn-primary" disabled={busy || branch.active === false || !availableIds.length} onClick={() => save(minutes)}>Enable cashier access</button>
       <button className="btn btn-ghost" disabled={busy || !branch.emergencyCashierUntil} onClick={() => save(0)}>End access</button>
     </div>
     <div role="status">{message}</div>

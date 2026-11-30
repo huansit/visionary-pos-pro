@@ -6,6 +6,7 @@ import { requireAdminOrSupervisor, requireDevice, requireOwnerOrAdmin, requireUs
 import { ensureEnvironmentSchema, getActiveEnvironmentMode, sameEnvironment } from "../environment.js";
 import { signDeviceToken, verifyDeviceToken } from "../token.js";
 import { generateCode, normalizeTarget, sendPasswordResetEmail, sendVerificationCode, validTarget } from "../verification.js";
+import { branchPayloadIsEnabled } from "../branchOperations.js";
 
 const router = Router();
 const ROUNDS = parseInt(process.env.BCRYPT_ROUNDS || "12", 10);
@@ -23,6 +24,8 @@ const PASSWORD_RESET_RATE_MAX = Math.max(1, Math.min(10, parseInt(process.env.PA
 const resetRequestBuckets = new Map();
 const emailVerificationBuckets = new Map();
 const adminLoginCodeBuckets = new Map();
+const capeTownLoginIpBuckets = new Map();
+const capeTownLoginAccountBuckets = new Map();
 const EMAIL_VERIFICATION_RESEND_SECONDS = 60;
 const EMAIL_VERIFICATION_RATE_WINDOW_MINUTES = 10;
 const EMAIL_VERIFICATION_RATE_MAX = Math.max(1, Math.min(10, parseInt(process.env.EMAIL_VERIFICATION_RATE_MAX || "5", 10)));
@@ -559,14 +562,15 @@ async function audit(event, req, userId = null, detail = {}) {
   }
 }
 
-async function issueSession(req, account, terminal = null) {
+async function issueSession(req, account, terminal = null, capeTownGrant = "") {
   await ensureAuthSchema();
   await ensureEnvironmentSchema();
   const environment = await getActiveEnvironmentMode();
   const { deviceName, ipAddress } = requestMeta(req);
   const id = crypto.randomUUID ? crypto.randomUUID() : crypto.randomBytes(16).toString("hex");
-  const token = "vps_" + crypto.randomBytes(32).toString("hex");
-  if (SINGLE_SESSION) {
+  const token = (capeTownGrant ? `vpc_${capeTownGrant}_` : "vps_") + crypto.randomBytes(32).toString("hex");
+  const sessionDays = capeTownGrant ? 1 : SESSION_DAYS;
+  if (SINGLE_SESSION && !capeTownGrant) {
     await q(
       `UPDATE user_sessions SET is_active = false WHERE user_id = $1 AND is_active = true`,
       [account.id]
@@ -578,14 +582,15 @@ async function issueSession(req, account, terminal = null) {
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW(),NOW(),DATE_ADD(NOW(), INTERVAL $9 DAY),true)`
       : `INSERT INTO user_sessions (id, user_id, token_hash, device_id, terminal_uuid, environment, device_name, ip_address, login_time, last_seen, expires_at, is_active)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,now(),now(),now() + ($9 || ' days')::interval,true)`,
-    [id, account.id, tokenHash(token), terminal?.deviceId || req.deviceId || null, terminal?.terminalUuid || req.terminalUuid || null, environment, deviceName, ipAddress, SESSION_DAYS]
+    [id, account.id, tokenHash(token), terminal?.deviceId || req.deviceId || null, terminal?.terminalUuid || req.terminalUuid || null, environment, deviceName, ipAddress, sessionDays]
   );
   await q(`UPDATE credentials SET last_login = ${isMySql ? "NOW()" : "now()"} WHERE id = $1`, [account.id]);
   await audit("login_success", req, account.id, { sessionId: id, deviceId: terminal?.deviceId || req.deviceId || null, terminalUuid: terminal?.terminalUuid || req.terminalUuid || null });
-  return { id, token, expiresInDays: SESSION_DAYS };
+  return { id, token, expiresInDays: sessionDays };
 }
 
-async function accountForSessionToken(token) {
+async function accountForSessionToken(token, { allowCapeTownCashier = false } = {}) {
+  if (!allowCapeTownCashier && String(token || "").startsWith("vpc_")) return null;
   await ensureAuthSchema();
   await ensureEnvironmentSchema();
   const activeEnvironment = await getActiveEnvironmentMode();
@@ -1577,6 +1582,43 @@ router.post("/fingerprints/failed", async (req, res) => {
   res.json({ ok: true });
 });
 
+router.post("/cape-town-cashier/login", async (req, res, next) => {
+  const { identifier, pin } = req.body || {};
+  if (typeof identifier !== "string" || !identifier.trim() || identifier.length > 120 || typeof pin !== "string" || !/^\d{4}$/.test(pin)) {
+    return res.status(400).json({ error: "employee_number_and_pin_required" });
+  }
+  const cutoff = Date.now() - 15 * 60_000;
+  for (const [key, attempts] of capeTownLoginIpBuckets) {
+    if (attempts.at(-1) <= cutoff) capeTownLoginIpBuckets.delete(key);
+  }
+  if (bucketRateLimited(capeTownLoginIpBuckets, req.socket?.remoteAddress || "unknown", 15, 60)) {
+    return res.status(429).json({ error: "cape_town_login_rate_limited" });
+  }
+  try {
+    await ensureAuthSchema();
+    const { rows: [branchRow] } = await q("SELECT payload FROM records WHERE type = 'branch' AND id = 'b_cpt' AND deleted = false");
+    const branch = typeof branchRow?.payload === "string" ? JSON.parse(branchRow.payload) : branchRow?.payload;
+    if (!branch || !branchPayloadIsEnabled(branch) || !(Number(branch.emergencyCashierUntil) > Date.now())
+      || !/^[a-f0-9-]{36}$/i.test(branch.emergencyCashierGrant || "") || !Array.isArray(branch.emergencyCashierIds)) {
+      return res.status(403).json({ error: "emergency_access_unavailable" });
+    }
+    const { rows } = await q(`SELECT id, kind, name, email, phone, branch_id, rights, status, pin_hash
+      FROM credentials WHERE branch_id = 'b_cpt' AND kind = 'cashier' AND status = 'active' AND pin_hash IS NOT NULL`);
+    const matches = rows.filter((row) => matchesCredentialIdentifier(row, identifier) && branch.emergencyCashierIds.includes(row.id));
+    const row = matches.length === 1 ? matches[0] : null;
+    if (row && bucketRateLimited(capeTownLoginAccountBuckets, row.id, 15, 5)) {
+      return res.status(429).json({ error: "cape_town_login_rate_limited" });
+    }
+    if (!row || !await bcrypt.compare(pin, row.pin_hash)) {
+      return res.status(401).json({ error: "invalid_credentials" });
+    }
+    capeTownLoginAccountBuckets.delete(row.id);
+    const account = publicAccount(row);
+    const session = await issueSession(req, account, null, branch.emergencyCashierGrant);
+    return res.json({ account, sessionToken: session.token });
+  } catch (error) { next(error); }
+});
+
 router.post("/login", async (req, res) => {
   const { identifier, password, pin, branchId } = req.body || {};
   const loginCode = String(req.body?.code || req.body?.otpCode || "").trim();
@@ -1856,7 +1898,7 @@ router.post("/logout", async (req, res) => {
   if (!token) return res.json({ ok: true });
   try {
     await ensureAuthSchema();
-    const active = await accountForSessionToken(token);
+    const active = await accountForSessionToken(token, { allowCapeTownCashier: true });
     await q("UPDATE user_sessions SET is_active = false WHERE token_hash = $1", [tokenHash(token)]);
     await audit("logout", req, active?.account?.id || null, { sessionId: active?.sessionId || null });
     res.json({ ok: true });

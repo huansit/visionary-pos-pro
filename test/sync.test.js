@@ -4031,26 +4031,26 @@ test("emergency browser checkout requires active access and saves a sale once", 
   const productId = "emergency-product-test";
   const branchId = "b_cpt";
   await pool.query(
-    `INSERT INTO credentials (id, kind, name, email, password_hash, branch_id, rights, status)
-     VALUES ($1, 'cashier', 'Emergency Cashier', 'emergency@example.com', $2, $3, '{}'::jsonb, 'active')`,
-    [cashierId, await bcrypt.hash("Cashier@123", 10), branchId]
+    `INSERT INTO credentials (id, kind, name, pin_hash, branch_id, rights, status)
+     VALUES ($1, 'cashier', 'Emergency Cashier', $2, $3, '{}'::jsonb, 'active')`,
+    [cashierId, await bcrypt.hash("7348", 10), branchId]
   );
   await withAdminSession(request(app).post("/api/sync/push")).send({ events: [
     { id: branchId, type: "branch", branchId, payload: { id: branchId, name: "Cape Town", active: true } },
     { id: productId, type: "product", payload: { id: productId, name: "Emergency Product", sku: "EMG-TEST", priceCents: 1000 } },
     { id: "emergency-stock-test", type: "stockMovement", branchId, payload: { productId, branchId, qty: 2 } },
   ] }).expect(200).expect(({ body }) => assert.equal(body.accepted.length, 3));
-  const { body: login } = await request(app).post("/api/auth/login")
-    .send({ identifier: "emergency@example.com", password: "Cashier@123" }).expect(200);
+  const signIn = (pin) => request(app).post("/api/auth/cape-town-cashier/login").send({ identifier: cashierId, pin });
+  await signIn("7348").expect(403);
+  await withAdminSession(request(app).post("/api/sync/emergency-cashier/access"))
+    .send({ cashierIds: [cashierId], minutes: 60 }).expect(200);
+  await signIn("0000").expect(401);
+  const { body: login } = await signIn("7348").expect(200);
   const call = (method, suffix) => request(app)[method]("/api/sync/emergency-cashier/" + suffix)
     .set("X-Session-Token", login.sessionToken);
   const body = { requestId: "4bc5750b-253b-45fd-a416-a474101535bd", serviceType: "dine_in", paymentMethod: "cash",
     customerName: "Walk-in", items: [{ productId, qty: 2, priceCents: 1000 }] };
-  await call("get", "catalog").expect(403);
-  await call("post", "checkout").send(body).expect(403);
-  await call("post", "access").send({ cashierIds: [cashierId], minutes: 60 }).expect(403);
-  await withAdminSession(request(app).post("/api/sync/emergency-cashier/access"))
-    .send({ cashierIds: [cashierId], minutes: 60 }).expect(200);
+  await call("post", "access").send({ cashierIds: [cashierId], minutes: 60 }).expect(401);
   await call("get", "catalog").expect(200).expect(({ body }) => {
     assert.equal(body.products.find((product) => product.id === productId)?.stockQty, 2);
   });
@@ -4071,9 +4071,15 @@ test("emergency browser checkout requires active access and saves a sale once", 
         payload: { invoiceId: "emergency-terminal-overlap", productId, branchId, qty: -1 } },
     ],
   }).expect(409).expect(({ body }) => assert.equal(body.rejected[0]?.reason, "emergency_stock_changed"));
-  await request(app).get("/api/sync/pull").set("X-Session-Token", login.sessionToken).expect(403);
+  await request(app).get("/api/sync/pull").set("X-Session-Token", login.sessionToken).expect(401);
   await withAdminSession(request(app).post("/api/sync/emergency-cashier/access"))
     .send({ cashierIds: [], minutes: 0 }).expect(200);
   await call("get", "catalog").expect(403);
   await call("post", "checkout").send(body).expect(200).expect(receipt);
+  await withAdminSession(request(app).post("/api/sync/emergency-cashier/access"))
+    .send({ cashierIds: [cashierId], minutes: 60 }).expect(200);
+  await call("get", "catalog").expect(403);
+  await signIn("7348").expect(200);
+  for (let attempt = 0; attempt < 5; attempt += 1) await signIn("0000").expect(401);
+  await signIn("7348").expect(429);
 });

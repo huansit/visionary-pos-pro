@@ -2,7 +2,7 @@ import { branchPayloadIsEnabled, branchOperationsEnabled } from "../branchOperat
 import { applyApprovedInvoiceLineVoids } from "../../frontend/src/admin/invoiceLineVoidReconciliation.js";
 import { businessDateValue } from "../../frontend/src/admin/businessTime.js";
 import { Router } from "express";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { isMySql, isPgMem, pool, q, serverNow } from "../db.js";
 import { loadUserSession, requireDevice, requireOwnerOrAdmin } from "../auth.js";
 import { addRealtimeClient, getLatestRealtimeChange, getRealtimeVersion, publishSyncChange } from "../realtime.js";
@@ -539,18 +539,23 @@ async function emergencyBranch(query = q) {
 
 async function requireEmergencyCashier(req, res, next) {
   try {
-    const result = await trySessionSync(req, res, new Set(["cashier"]));
-    if (result === "handled") return;
-    if (result !== "ok") return res.status(401).json({ error: "invalid_or_missing_user_session" });
-    if (req.account.branchId !== "b_cpt") return res.status(403).json({ error: "emergency_access_unavailable" });
+    const token = String(req.get("x-session-token") || "").trim();
+    const session = await loadUserSession(token, { capeTownCashier: true });
+    if (!session) return res.status(401).json({ error: "invalid_or_missing_user_session" });
+    if (session.account.kind !== "cashier" || session.account.branchId !== "b_cpt") {
+      return res.status(403).json({ error: "emergency_access_unavailable" });
+    }
+    req.account = session.account;
+    req.capeTownGrant = token.split("_")[1];
     return next();
   } catch (error) {
     next(error);
   }
 }
 
-function emergencyAccess(branch, account) {
+function emergencyAccess(branch, account, grant) {
   return branch && branchPayloadIsEnabled(branch)
+    && Boolean(grant) && branch.emergencyCashierGrant === grant
     && Number(branch.emergencyCashierUntil) > Date.now()
     && Array.isArray(branch.emergencyCashierIds) && branch.emergencyCashierIds.includes(account.id);
 }
@@ -575,12 +580,13 @@ router.post("/emergency-cashier/access", requireOwnerOrAdmin, async (req, res, n
       if (!branch || (minutes && !branchPayloadIsEnabled(branch))) throw syncEventError("branch_disabled");
       const selected = minutes ? [...new Set(cashierIds)] : [];
       if (selected.length) {
-        const { rows } = await query("SELECT id FROM credentials WHERE branch_id = $1 AND kind = 'cashier' AND status = 'active' AND password_hash IS NOT NULL", [branchId]);
+        const { rows } = await query("SELECT id FROM credentials WHERE branch_id = $1 AND kind = 'cashier' AND status = 'active' AND pin_hash IS NOT NULL", [branchId]);
         const available = new Set(rows.map((row) => row.id));
-        if (selected.some((id) => !available.has(id))) throw syncEventError("emergency_cashier_password_required");
+        if (selected.some((id) => !available.has(id))) throw syncEventError("cape_town_cashier_pin_required");
       }
       const ts = serverNow();
       const value = { ...branch, id: branchId, emergencyCashierIds: selected,
+        emergencyCashierGrant: minutes ? randomUUID() : "",
         emergencyCashierUntil: minutes ? Date.now() + minutes * 60_000 : 0, updatedAt: ts };
       await upsertMutableRecord(client, { id: branchId, branchId, updatedAt: ts, payload: value }, "branch", null, ts);
       return value;
@@ -588,7 +594,7 @@ router.post("/emergency-cashier/access", requireOwnerOrAdmin, async (req, res, n
     publishSyncChange({ branchId, branchIds: [branchId], cursor: payload.updatedAt, accepted: 1, types: ["branch"] });
     res.json({ branch: payload });
   } catch (error) {
-    if (["branch_disabled", "emergency_cashier_password_required", "inventory_write_busy_retry"].includes(error.code)) {
+    if (["branch_disabled", "cape_town_cashier_pin_required", "inventory_write_busy_retry"].includes(error.code)) {
       return res.status(409).json({ error: error.code });
     }
     next(error);
@@ -615,7 +621,7 @@ async function checkoutTransaction(client, branchId, operation) {
 router.get("/emergency-cashier/catalog", requireEmergencyCashier, async (req, res, next) => {
   try {
     const branch = await emergencyBranch();
-    if (!emergencyAccess(branch, req.account)) return res.status(403).json({ error: "emergency_access_unavailable" });
+    if (!emergencyAccess(branch, req.account, req.capeTownGrant)) return res.status(403).json({ error: "emergency_access_unavailable" });
     const takeaway = emergencyTakeawayAllowed(req.account);
     const products = await saleCatalogProducts("b_cpt", takeaway ? "b_sip" : null);
     return res.json({
@@ -653,7 +659,7 @@ router.post("/emergency-cashier/checkout", requireEmergencyCashier, async (req, 
         return { number: saved.number, totalCents: saved.totalCents, paidCents: saved.paidCents };
       }
       const query = client.query.bind(client);
-      if (!emergencyAccess(await emergencyBranch(query), req.account)) throw syncEventError("emergency_access_unavailable");
+      if (!emergencyAccess(await emergencyBranch(query), req.account, req.capeTownGrant)) throw syncEventError("emergency_access_unavailable");
       if (serviceType === "takeaway" && !emergencyTakeawayAllowed(req.account)) {
         throw syncEventError("takeaway_cashier_not_enabled");
       }
@@ -2980,8 +2986,9 @@ router.post("/push", requireSyncWrite, async (req, res) => {
           }
           if (type === "branch" && guardedEvent.id === "b_cpt") {
             const currentBranch = await emergencyBranch(client.query.bind(client));
-            const { emergencyCashierIds: _ids, emergencyCashierUntil: _until, ...payload } = guardedEvent.payload || {};
+            const { emergencyCashierIds: _ids, emergencyCashierUntil: _until, emergencyCashierGrant: _grant, ...payload } = guardedEvent.payload || {};
             guardedEvent.payload = { ...payload, emergencyCashierIds: currentBranch?.emergencyCashierIds || [],
+              emergencyCashierGrant: branchPayloadIsEnabled(payload) ? currentBranch?.emergencyCashierGrant || "" : "",
               emergencyCashierUntil: branchPayloadIsEnabled(payload) ? currentBranch?.emergencyCashierUntil || 0 : 0 };
           }
           const recordToStore = type === "expense"
