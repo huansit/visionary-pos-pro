@@ -156,7 +156,7 @@ export async function loadUserSession(token, { capeTownCashier = false } = {}) {
       [row.session_id ?? row.sessionId, SESSION_DAYS]
     );
   }
-  return { sessionId: row.session_id ?? row.sessionId, account: publicAccount(row) };
+  return { sessionId: row.session_id ?? row.sessionId, terminalUuid: sessionTerminalUuid, account: publicAccount(row) };
 }
 
 export async function requireUserSession(req, res, next) {

@@ -10108,7 +10108,11 @@ body {
 }
 
 .cashier-service-choice{display:flex;align-items:center;gap:10px;margin:8px 0}
-.cashier-service-choice select{font:inherit;color:inherit;background:transparent;border:1px solid currentColor;border-radius:6px;padding:6px 10px}
+.cashier-service-choice button{padding:7px 12px;border:1px solid currentColor;border-radius:8px;font:inherit;font-weight:750}
+.cashier-service-choice .service-dine-in{background:#e8f0ff;color:#183e80}
+.cashier-service-choice .service-takeaway{background:#f1e9ff;color:#5a2b91}
+.cashier-service-choice .service-dine-in[aria-pressed=true]{background:#244e9b;color:white}
+.cashier-service-choice .service-takeaway[aria-pressed=true]{background:#713dad;color:white}
 
 .stock-count-page-controls,.stock-count-page-controls>div,.stock-count-page-controls label{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .stock-count-page-controls{justify-content:space-between;margin:8px 0;color:#dbe7f4}
@@ -10141,3 +10145,15 @@ body {
   .workstation .products-panel .search-row .searchbar { grid-column: 1 / -1; }
   .workstation .products-panel .search-row .scanner-toggle { width: 100%; min-width: 0; }
 }
+
+.cashier-sale-modes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.cashier-sale-modes button{min-height:40px;border:1px solid #b8c9ce;border-radius:9px;background:#edf3f5;color:#21333d;font-weight:750;cursor:pointer}
+.cashier-sale-modes button[aria-pressed=true]{background:#d4f0e1;color:#174a33;border-color:#3b8b65}
+.cashier-sale-code{display:grid;gap:5px}
+.cashier-sale-code p{margin:0;font-size:13px}
+.cashier-sale-code-error{display:flex;align-items:center;gap:5px;padding:6px;border-radius:7px;background:#fae4e7;color:#941c2a}
+.cashier-sale-success{position:fixed;inset:0;z-index:10000;display:grid;place-content:center;justify-items:center;gap:14px;background:#152f26a8;color:white;pointer-events:none;animation:cashier-sale-confirm 1.8s ease both}
+.cashier-sale-success span{display:grid;place-items:center;width:96px;height:96px;border-radius:50%;background:#19874c;color:white}
+.cashier-sale-success strong{padding:8px 14px;border-radius:100px;background:#164731}
+@keyframes cashier-sale-confirm{0%,100%{opacity:0}12%,84%{opacity:1}}
+@media(prefers-reduced-motion:reduce){.cashier-sale-success{animation:none}}

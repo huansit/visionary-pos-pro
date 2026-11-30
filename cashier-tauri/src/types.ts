@@ -164,6 +164,7 @@ export type Receipt = {
   items: Array<{ productId: string; name: string; qty: number; priceCents: number; unitCostCents?: number }>;
   ts: number;
   cashDepositOffsets?: MpesaOffset[];
+  paidCents?: number;
 };
 
 export type MpesaAllocation = {

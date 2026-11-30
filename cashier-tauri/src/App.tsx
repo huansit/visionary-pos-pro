@@ -59,6 +59,9 @@ import {
   pushCheckout,
   prepareCheckout,
   checkoutResultIsUncertain,
+  terminalMpesa,
+  terminalMpesaError,
+  type TerminalMpesaCheckout,
   clearTerminalSyncCache,
   pushExpense,
   requestInvoiceVoid,
@@ -164,6 +167,7 @@ function writeMpesaViewedMarker(key: string, marker: MpesaViewedMarker) {
 function countUnreadMpesaTransactions(transactions: MpesaTransaction[], marker: MpesaViewedMarker) {
   const idsAtBoundary = new Set(marker.ids);
   return transactions.filter((transaction) => {
+    if (transaction.allocatedCents > 0) return false;
     const at = mpesaTransactionTime(transaction);
     return at > marker.at || (at === marker.at && !marker.readThrough && !idsAtBoundary.has(transaction.id));
   }).length;
@@ -408,7 +412,7 @@ function receiptPrintHtml(receipt: Receipt) {
   ${lines}
   <hr />
   <div class="total"><span>Total</span><b>${escapeHtml(money(receipt.totalCents))}</b></div>
-  <p>Open invoice - not paid at checkout.</p>
+  <p>{receipt.paidCents ? "M-Pesa paid: " + money(receipt.paidCents) + " · Balance: " + money(receipt.totalCents - receipt.paidCents) : "Open invoice - not paid at checkout."}</p>
   ${cashOffsetRows ? `<section class="cash-audit"><div class="audit-total"><span>Cash deposited to till</span><b>${escapeHtml(money(activeReceiptCashOffsetTotal(receipt)))}</b></div>${cashOffsetRows}</section>` : ""}
   <p>Thank you.</p>
   </main>
@@ -492,7 +496,8 @@ function receiptPrintText(receipt: Receipt) {
     separator,
     thermalLine("TOTAL", money(receipt.totalCents)),
     "",
-    thermalCenter("OPEN INVOICE - NOT PAID"),
+    thermalCenter(receipt.paidCents ? "MPESA PAID: " + money(receipt.paidCents) : "OPEN INVOICE - NOT PAID"),
+    ...(receipt.paidCents && receipt.paidCents < receipt.totalCents ? [thermalCenter("BALANCE: " + money(receipt.totalCents - receipt.paidCents))] : []),
     ...(cashOffsets.length ? [
       separator,
       thermalCenter("CASH DEPOSIT AUDIT"),
@@ -805,12 +810,17 @@ export default function App() {
   const [query, setQuery] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("All Products");
   const [customerName, setCustomerName] = useState("");
+  const [salePayment, setSalePayment] = useState<"save" | "sell">("save");
+  const [saleCode, setSaleCode] = useState("");
+  const [salePreview, setSalePreview] = useState<{ code: string; total: number; paymentCents: number; customerName: string } | null>(null);
+  const [saleCodeError, setSaleCodeError] = useState("");
+  const [paidConfirmation, setPaidConfirmation] = useState<Receipt | null>(null);
   const [status, setStatus] = useState("Starting VISIONPOS Cashier...");
   const [error, setError] = useState("");
   const [receipt, setReceipt] = useState<Receipt | null>(null);
   const [lastReceipt, setLastReceipt] = useState<Receipt | null>(null);
   const [checkoutFingerprintOpen, setCheckoutFingerprintOpen] = useState(false);
-  const pendingCheckout = useRef<{ terminalId: string; cashierId: string; receipt: Receipt; request: ReturnType<typeof prepareCheckout> } | null>(null);
+  const pendingCheckout = useRef<{ terminalId: string; cashierId: string; receipt: Receipt; request?: ReturnType<typeof prepareCheckout>; paidRequest?: TerminalMpesaCheckout } | null>(null);
   const checkoutSubmitting = useRef(false);
   const [scannerOn, setScannerOn] = useState(true);
   const [expenseOpen, setExpenseOpen] = useState(false);
@@ -853,7 +863,6 @@ export default function App() {
   const accountRole = String(account?.role || account?.kind || "").trim().toLowerCase();
   const canManageStockCounts = ["owner", "admin", "manager", "supervisor"].includes(accountRole);
   const canChooseService = terminal?.branchId === "b_cpt" && Boolean(account?.rights?.includes("cape_town_takeaway"));
-  const choosingService = canChooseService && !serviceType;
   const takeaway = canChooseService && serviceType === "takeaway";
   const pricedProduct = (product: Product) => takeaway
     ? { ...product, priceCents: product.takeawayPriceCents || 0 }
@@ -937,9 +946,26 @@ export default function App() {
   }, [carriedDebts, customerName]);
   const customerOutstandingDebt = customerDebtInvoices.reduce((sum, invoice) => sum + outstanding(invoice), 0);
   const creditLocked = customerOutstandingDebt > 0;
-  const canCompleteSale = !choosingService && cartLines.length > 0
-    && Boolean(customerName.trim())
-    && !creditLocked;
+  const capeTownPaymentEnabled = terminal?.branchId === "b_cpt";
+  const sellingWithMpesa = capeTownPaymentEnabled && salePayment === "sell";
+  const validSalePreview = salePreview?.code === saleCode && salePreview.total === totalCents ? salePreview : null;
+  const canCompleteSale = cartLines.length > 0
+    && (sellingWithMpesa ? Boolean(validSalePreview) : Boolean(customerName.trim()) && !creditLocked);
+  useEffect(() => {
+    if (!terminal || !sessionToken || !sellingWithMpesa || saleCode.length !== 4 || totalCents <= 0) return;
+    let active = true;
+    setSalePreview(null);
+    setSaleCodeError("");
+    terminalMpesa(terminal, sessionToken, "receipt-preview", { reference: saleCode, totalCents })
+      .then((result) => { if (active) setSalePreview({ ...result, code: saleCode, total: totalCents }); })
+      .catch((error) => { if (active) setSaleCodeError(terminalMpesaError(error)); });
+    return () => { active = false; };
+  }, [terminal, sessionToken, sellingWithMpesa, saleCode, totalCents]);
+  useEffect(() => {
+    if (!paidConfirmation) return;
+    const timer = window.setTimeout(() => setPaidConfirmation(null), 1800);
+    return () => window.clearTimeout(timer);
+  }, [paidConfirmation]);
   const updateStatusLabel = `v${APP_VERSION} · manual updates`;
   const session = useMemo(() => ({
     businessName: "VisionPOS",
@@ -1262,10 +1288,10 @@ export default function App() {
     };
   }, [account?.id, mpesaBadgeRefreshNonce, mpesaOpen, sessionToken, terminal?.branchId, terminal?.uuid]);
 
-  useScanner((barcode) => handleScan(barcode), Boolean(account) && !choosingService && scannerOn && !transferRequestOpen && !mpesaOpen);
+  useScanner((barcode) => handleScan(barcode), Boolean(account) && scannerOn && !transferRequestOpen && !mpesaOpen);
 
   useEffect(() => {
-    if (!account || choosingService) return;
+    if (!account) return;
     const handler = (event: KeyboardEvent) => {
       if (event.key === "F2") {
         event.preventDefault();
@@ -1277,7 +1303,7 @@ export default function App() {
       }
       if (event.key === "F6") {
         event.preventDefault();
-        if (cartLines.length) {
+        if (cartLines.length && !pendingCheckout.current && !checkoutSubmitting.current) {
           setCart({});
           setCustomerName("");
           setStatus("Sale held. Start a new invoice when ready.");
@@ -1291,7 +1317,7 @@ export default function App() {
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [account, cartLines.length, customerName, totalCents, choosingService]);
+  }, [account, cartLines.length, canCompleteSale, terminal]);
 
   useEffect(() => {
     if (!account) return;
@@ -1471,7 +1497,7 @@ export default function App() {
   }
 
   function addToCart(product: Product) {
-    if (choosingService || pendingCheckout.current || checkoutSubmitting.current) return false;
+    if (pendingCheckout.current || checkoutSubmitting.current) return false;
     const currentQty = cart[product.id]?.qty || 0;
     const blocked = productSaleBlockReason(pricedProduct(product), currentQty);
     if (blocked) {
@@ -1518,7 +1544,7 @@ export default function App() {
     setCheckoutFingerprintOpen(true);
   }
 
-  async function issueInvoiceAfterAuthorization(authorize: () => Promise<void>) {
+  async function issueInvoiceAfterAuthorization(authorize: () => Promise<string | void>) {
     if (!terminal || !account || (!canCompleteSale && !pendingCheckout.current)) return;
     if (checkoutSubmitting.current) return;
     const pending = pendingCheckout.current;
@@ -1539,7 +1565,7 @@ export default function App() {
       serviceType: takeaway ? "takeaway" : "dine_in",
       branchName: branch?.name || terminal.branchId,
       cashierName: account.name,
-      customerName: customerName.trim(),
+      customerName: sellingWithMpesa ? validSalePreview?.customerName || "Walk-in" : customerName.trim(),
       note: "",
       totalCents,
       ts: Date.now(),
@@ -1554,23 +1580,35 @@ export default function App() {
     checkoutSubmitting.current = true;
     let sent = false;
     try {
-      await authorize();
-      const request = pending?.request || prepareCheckout(terminal, account, nextReceipt);
-      pendingCheckout.current = { terminalId: terminal.uuid, cashierId: account.id, receipt: nextReceipt, request };
+      const activeToken = await authorize() || sessionToken;
+      const paidRequest = pending?.paidRequest || (!pending && sellingWithMpesa && validSalePreview ? {
+        requestId: crypto.randomUUID(), reference: saleCode, paymentMethod: "mpesa_receipt" as const,
+        approvedPaymentCents: validSalePreview.paymentCents, customerName: nextReceipt.customerName,
+        serviceType: nextReceipt.serviceType || "dine_in", items: nextReceipt.items
+      } : undefined);
+      const request = paidRequest ? undefined : pending?.request || prepareCheckout(terminal, account, nextReceipt);
+      pendingCheckout.current = { terminalId: terminal.uuid, cashierId: account.id, receipt: nextReceipt, request, paidRequest };
       setStatus("Waiting for cloud confirmation…");
       sent = true;
-      const assignedReceiptNumber = await pushCheckout(terminal, request);
+      const paid = paidRequest ? await terminalMpesa(terminal, activeToken, "checkout", paidRequest) : null;
+      const assignedReceiptNumber = paid?.number || await pushCheckout(terminal, request!);
       pendingCheckout.current = null;
-      const issuedReceipt = { ...nextReceipt, number: assignedReceiptNumber };
-      setReceipt(issuedReceipt);
+      const issuedReceipt = { ...nextReceipt, number: assignedReceiptNumber,
+        ...(paid ? { paidCents: paid.paidCents, customerName: paid.customerName || nextReceipt.customerName } : {}) };
+      if (paid) {
+        setPaidConfirmation(issuedReceipt);
+        setMpesaBadgeRefreshNonce((value) => value + 1);
+        setSaleCode("");
+        setSalePreview(null);
+      } else setReceipt(issuedReceipt);
       setLastReceipt(issuedReceipt);
       setCart({});
       setCustomerName("");
       setCheckoutFingerprintOpen(false);
-      setStatus(`Open invoice ${assignedReceiptNumber} issued.`);
+      setStatus((paid ? "M-Pesa payment recorded for " : "Open invoice issued: ") + assignedReceiptNumber);
       refreshCatalog(terminal);
     } catch (err) {
-      const uncertain = Boolean(pending || (sent && checkoutResultIsUncertain(err)));
+      const uncertain = sent ? checkoutResultIsUncertain(err) : Boolean(pending);
       if (sent && !uncertain) pendingCheckout.current = null;
       const message = uncertain
         ? "Checkout is awaiting confirmation. Retry the same invoice to retrieve its cloud receipt."
@@ -1592,6 +1630,7 @@ export default function App() {
         if (verification.account) setAccount(verification.account);
         setStatus("Cashier session renewed.");
       }
+      return verification.renewedSessionToken;
     });
   }
 
@@ -1604,6 +1643,10 @@ export default function App() {
 
   function resetCashierSessionUi() {
     setServiceType(undefined);
+    setSalePayment("save");
+    setSaleCode("");
+    setSalePreview(null);
+    setPaidConfirmation(null);
     setCart({});
     setCustomerName("");
     setReceipt(null);
@@ -1700,27 +1743,6 @@ export default function App() {
         {updateModal}
       </>
     );
-  }
-
-  if (choosingService) {
-    return <main className="terminal-role-notice cashier-service-screen">
-      <section aria-labelledby="cashier-service-title">
-        <span>Cape Town</span>
-        <h1 id="cashier-service-title">Choose sale service</h1>
-        <p>Both services use Cape Town stock.</p>
-        <div className="cashier-service-options">
-          <button type="button" className="service-dine-in" onClick={() => setServiceType("dine_in")}>
-            <strong>Dine in</strong>
-            <small>Cape Town prices</small>
-          </button>
-          <button type="button" className="service-takeaway" onClick={() => setServiceType("takeaway")}>
-            <strong>Take away</strong>
-            <small>Takeaway prices</small>
-          </button>
-        </div>
-        <button type="button" className="service-sign-out" onClick={() => { void handleLogout(); }}>Sign out</button>
-      </section>
-    </main>;
   }
 
   // Cashier terminals intentionally do not expose the web administration
@@ -1997,14 +2019,12 @@ export default function App() {
                 <RefreshCw size={17} aria-hidden="true" />{clearingCache ? "Clearing…" : "Clear cache"}
               </button>
             </div>
-            {canChooseService && <label className="cashier-service-choice">
-              <span>Service</span>
-              <select aria-label="Sale service" value={serviceType} disabled={cartLines.length > 0}
-                onChange={(event) => setServiceType(event.target.value === "takeaway" ? "takeaway" : "dine_in")}>
-                <option value="dine_in">Dine in</option>
-                <option value="takeaway">Take away</option>
-              </select>
-            </label>}
+            {canChooseService && <div className="cashier-service-choice" role="group" aria-label="Sale service">
+              <button type="button" className="service-dine-in" aria-pressed={!takeaway} disabled={cartLines.length > 0}
+                onClick={() => setServiceType("dine_in")}>Dine in</button>
+              <button type="button" className="service-takeaway" aria-pressed={takeaway} disabled={cartLines.length > 0}
+                onClick={() => setServiceType("takeaway")}>Take away</button>
+            </div>}
             <div className="product-strip">
               <button
                 className={"category-chip favorites" + (selectedCategory === "Favorites" ? " active" : "")}
@@ -2084,6 +2104,19 @@ export default function App() {
               </div>
             ))}
           </div>
+          {capeTownPaymentEnabled && <div className="cashier-sale-modes" aria-label="Checkout action">
+            <button type="button" aria-pressed={!sellingWithMpesa} disabled={Boolean(pendingCheckout.current)} onClick={() => setSalePayment("save")}>Save</button>
+            <button type="button" aria-pressed={sellingWithMpesa} disabled={Boolean(pendingCheckout.current)} onClick={() => setSalePayment("sell")}>Sell via M-Pesa</button>
+          </div>}
+          {sellingWithMpesa ? <div className="cashier-sale-code">
+            <label htmlFor="cashier-sale-mpesa-code">M-Pesa code</label>
+            <input id="cashier-sale-mpesa-code" placeholder="Last 4 characters" maxLength={4} value={saleCode}
+              disabled={Boolean(pendingCheckout.current)} onChange={(event) => {
+                setSalePreview(null); setSaleCodeError(""); setSaleCode(event.target.value.replace(/[^a-z0-9]/gi, "").toUpperCase());
+              }} />
+            {validSalePreview && <p role="status">{validSalePreview.customerName || "Walk-in"} · {money(validSalePreview.paymentCents)} received · {money(totalCents - validSalePreview.paymentCents)} due</p>}
+            {saleCodeError && <p className="cashier-sale-code-error" role="alert"><X size={16} /> {saleCodeError}</p>}
+          </div> : <>
           <label>Customer name / ID <em>*</em></label>
           <input value={customerName} onChange={(event) => setCustomerName(event.target.value)} placeholder="Required - name, phone or ID" />
           {creditLocked && (
@@ -2092,16 +2125,19 @@ export default function App() {
               <span>No new invoice until existing debt is cleared by a supervisor.</span>
             </div>
           )}
+          </>}
           <div className="subtotal"><span>Subtotal</span><b>{money(totalCents)}</b></div>
           <div className="total-row"><span>Total</span><strong>{money(totalCents)}</strong></div>
-          <button className="checkout" disabled={!canCompleteSale && !pendingCheckout.current} onClick={completeSale}><Check size={21} />{pendingCheckout.current ? "Retry invoice" : "Issue invoice"} <span>F4</span></button>
+          <button className="checkout" disabled={!canCompleteSale && !pendingCheckout.current} onClick={completeSale}><Check size={21} />{pendingCheckout.current ? "Retry checkout" : sellingWithMpesa ? "Confirm M-Pesa sale" : "Save invoice"} <span>F4</span></button>
           <div className="cart-actions">
             <button disabled={Boolean(pendingCheckout.current) || !cartLines.length || creditLocked} onClick={() => { setCart({}); setCustomerName(""); setStatus("Sale held. Start a new invoice when ready."); }}>Hold</button>
             <button disabled={Boolean(pendingCheckout.current) || (!cartLines.length && !customerName)} onClick={() => { setCart({}); setCustomerName(""); setQuery(""); focusSearch(); }}>Clear</button>
           </div>
-          {cartLines.length > 0 && !customerName.trim() && <p className="hint">Enter a customer name / identifier to issue the invoice.</p>}
+          {!sellingWithMpesa && cartLines.length > 0 && !customerName.trim() && <p className="hint">Enter a customer name / identifier to issue the invoice.</p>}
         </aside>
       </section>
+      {paidConfirmation && <div className="cashier-sale-success" role="status"><span><Check size={48} /></span>
+        <strong>{paidConfirmation.paidCents === paidConfirmation.totalCents ? "Sale complete" : "Part payment received"}</strong></div>}
       {!session.online && (
         <div className="offline-body-blocker" role="alert" aria-live="assertive">
           <section>
@@ -2236,6 +2272,17 @@ export default function App() {
           dayClosedAt={dayClosedAt}
           cashierName={account.name}
           branchName={branch?.name || terminal.branchId}
+          terminal={capeTownPaymentEnabled ? terminal : undefined}
+          onCashierPayment={(saved) => {
+            const next = { ...invoiceDetail.invoice, customerName: saved.customerName || invoiceDetail.invoice.customerName,
+              paidCents: saved.paidCents, status: saved.paidCents >= saved.totalCents ? "paid" : "open",
+              carriedOver: saved.paidCents >= saved.totalCents ? false : invoiceDetail.invoice.carriedOver };
+            setInvoices((current) => current.map((invoice) => invoice.id === next.id ? next : invoice));
+            setInvoiceDetail((current) => current?.invoice.id === next.id ? { ...current, invoice: next } : current);
+            setStatus("M-Pesa payment recorded for " + saved.number + ".");
+            setMpesaBadgeRefreshNonce((value) => value + 1);
+            void refreshCatalog(terminal, { silent: true });
+          }}
           onReprint={(invoice, cashDepositOffsets) => {
             const nextReceipt: Receipt = {
               number: invoice.number,
@@ -3162,6 +3209,61 @@ function Drawer({
   );
 }
 
+function TerminalInvoiceMpesaPayment({ terminal, sessionToken, invoice, balance, onPaid }: {
+  terminal: TerminalCredentials; sessionToken: string; invoice: Invoice; balance: number;
+  onPaid: (result: Awaited<ReturnType<typeof terminalMpesa<"invoice-payment">>>) => void;
+}) {
+  const [code, setCode] = useState("");
+  const [preview, setPreview] = useState<{ code: string; balance: number; customerName: string; paymentCents: number } | null>(null);
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  const pending = useRef<{ requestId: string; invoiceId: string; reference: string; expectedBalanceCents: number; approvedPaymentCents: number } | null>(null);
+  useEffect(() => {
+    if (code.length !== 4 || pending.current) return;
+    let active = true;
+    setPreview(null);
+    setMessage("");
+    terminalMpesa(terminal, sessionToken, "receipt-preview", { reference: code, totalCents: balance })
+      .then((result) => { if (active) setPreview({ ...result, code, balance }); })
+      .catch((error) => { if (active) setMessage(terminalMpesaError(error)); });
+    return () => { active = false; };
+  }, [terminal, sessionToken, code, balance]);
+  const match = preview?.code === code && preview.balance === balance ? preview : null;
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    if (busy || (!pending.current && !match)) return;
+    const request = pending.current || { requestId: crypto.randomUUID(), invoiceId: invoice.id,
+      reference: code, expectedBalanceCents: balance, approvedPaymentCents: match!.paymentCents };
+    pending.current = request;
+    setBusy(true);
+    setMessage("");
+    try {
+      const saved = await terminalMpesa(terminal, sessionToken, "invoice-payment", request);
+      pending.current = null;
+      setCode("");
+      setPreview(null);
+      onPaid(saved);
+    } catch (error) {
+      if (!checkoutResultIsUncertain(error)) {
+        pending.current = null;
+        setPreview(null);
+      }
+      setMessage(pending.current ? "Payment confirmation is pending. Retry the same payment." : terminalMpesaError(error));
+    } finally { setBusy(false); }
+  }
+  return <form className="invoice-mpesa-settlement cashier-sale-code" onSubmit={submit}>
+    <label> M-Pesa code
+      <input value={code} maxLength={4} placeholder="Last 4 characters" disabled={busy || Boolean(pending.current)}
+        onChange={(event) => { setPreview(null); setMessage(""); setCode(event.target.value.replace(/[^a-z0-9]/gi, "").toUpperCase()); }} />
+    </label>
+    {match && <p role="status">{match.customerName} · {money(match.paymentCents)} received · {money(balance - match.paymentCents)} due</p>}
+    {message && <p className="cashier-sale-code-error" role="alert"><X size={16} /> {message}</p>}
+    <button className="invoice-mpesa-submit" disabled={busy || (!match && !pending.current)}>
+      {busy ? "Applying…" : pending.current ? "Retry payment" : "Confirm payment"}
+    </button>
+  </form>;
+}
+
 function InvoiceDetailSlideOver({
   invoice,
   side,
@@ -3174,6 +3276,8 @@ function InvoiceDetailSlideOver({
   onSaveNote,
   onRequestVoid,
   onSettleMpesa,
+  terminal,
+  onCashierPayment,
   managementOnly = false,
   onClose
 }: {
@@ -3188,6 +3292,8 @@ function InvoiceDetailSlideOver({
   onSaveNote: (invoice: Invoice, note: string) => Promise<void>;
   onRequestVoid: (invoice: Invoice, reason: string) => Promise<void>;
   onSettleMpesa: (invoice: Invoice, transaction: MpesaTransaction, amountCents: number) => Promise<{ paidCents: number; settledAt: number }>;
+  terminal?: TerminalCredentials;
+  onCashierPayment?: (result: Awaited<ReturnType<typeof terminalMpesa<"invoice-payment">>>) => void;
   managementOnly?: boolean;
   onClose: () => void;
 }) {
@@ -3417,6 +3523,10 @@ function InvoiceDetailSlideOver({
           })}
         </section>}
 
+        {terminal && onCashierPayment && settlementRole === "cashier" && invoice.cashierId === account.id
+          && balanceCents > 0 && !["pending", "approved"].includes(invoice.voidRequestStatus || "")
+          && !["void", "voided", "cancelled", "canceled"].includes(String(invoice.status).toLowerCase()) && <TerminalInvoiceMpesaPayment
+            key={invoice.id} terminal={terminal} sessionToken={sessionToken} invoice={invoice} balance={balanceCents} onPaid={onCashierPayment} />}
         {canSettleWithMpesa ? (
           <section className="invoice-mpesa-settlement" aria-label="Verified M-Pesa settlement">
             <div className="invoice-mpesa-settlement-head">
@@ -4913,7 +5023,7 @@ function ReceiptPreview({ receipt, onClose }: { receipt: Receipt; onClose: () =>
           ))}
           <hr />
           <div className="receipt-total"><span>Total</span><b>{money(receipt.totalCents)}</b></div>
-          <p>Open invoice - not paid at checkout.</p>
+          <p>{receipt.paidCents ? "M-Pesa paid: " + money(receipt.paidCents) + " · Balance: " + money(receipt.totalCents - receipt.paidCents) : "Open invoice - not paid at checkout."}</p>
           <p>Thank you.</p>
         </div>
         <div className="receipt-actions">

@@ -1697,6 +1697,38 @@ function assertSyncAccepted(
   }
 }
 
+export type TerminalMpesaCheckout = { requestId: string; reference: string; paymentMethod: "mpesa_receipt";
+  approvedPaymentCents: number; customerName: string; serviceType: NonNullable<Receipt["serviceType"]>; items: Receipt["items"] };
+
+type TerminalMpesaResult = { number: string; totalCents: number; paidCents: number; customerName?: string; transactionId: string };
+type TerminalMpesaOperations = {
+  "receipt-preview": { body: { reference: string; totalCents: number }; result: { customerName: string; paymentCents: number } };
+  checkout: { body: TerminalMpesaCheckout; result: TerminalMpesaResult };
+  "invoice-payment": { body: { requestId: string; invoiceId: string; reference: string; expectedBalanceCents: number;
+    approvedPaymentCents: number }; result: TerminalMpesaResult };
+};
+export function terminalMpesa<K extends keyof TerminalMpesaOperations>(
+  terminal: TerminalCredentials, sessionToken: string, operation: K, body: TerminalMpesaOperations[K]["body"]
+): Promise<TerminalMpesaOperations[K]["result"]> {
+  return jsonFetch("/api/sync/terminal-cashier/" + operation, {
+    method: "POST",
+    headers: { ...terminalHeaders(terminal), "X-Session-Token": sessionToken },
+    body: JSON.stringify(body)
+  });
+}
+
+export function terminalMpesaError(error: unknown) {
+  const code = error instanceof Error ? error.message : String(error);
+  return ({
+    emergency_mpesa_used: "Used code. This receipt has already been applied.",
+    emergency_mpesa_pending: "No verified M-Pesa payment found for that code yet.",
+    emergency_mpesa_mismatch: "This receipt does not match the amount due.",
+    emergency_mpesa_ambiguous: "More than one receipt matches. Ask a supervisor to check the full reference.",
+    emergency_invoice_balance_changed: "The invoice balance changed. Refresh and try again.",
+    emergency_mpesa_amount_changed: "The payment amount changed. Verify the receipt again."
+  } as Record<string, string>)[code] || code;
+}
+
 export function prepareCheckout(terminal: TerminalCredentials, account: Account, receipt: Receipt) {
   const ts = receipt.ts;
   const invoiceId = uid("inv");

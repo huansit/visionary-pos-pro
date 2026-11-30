@@ -571,6 +571,26 @@ export function requireCapeTownCashierAccess(req, res, next) {
   });
 }
 
+async function requireCapeTownTerminalCashier(req, res, next) {
+  if (!req.terminalUuid || req.deviceBranchId !== "b_cpt") return res.status(403).json({ error: "branch_not_authorized" });
+  try {
+    const session = await loadUserSession(String(req.get("x-session-token") || "").trim());
+    if (!session || session.terminalUuid !== req.terminalUuid) return res.status(401).json({ error: "invalid_or_missing_user_session" });
+    if (session.account.kind !== "cashier" || session.account.branchId !== req.deviceBranchId) {
+      return res.status(403).json({ error: "branch_not_authorized" });
+    }
+    if (!branchPayloadIsEnabled(await emergencyBranch())) return res.status(403).json({ error: "emergency_access_unavailable" });
+    req.account = session.account;
+    req.capeTownTerminalCashier = true;
+    return next();
+  } catch (error) { next(error); }
+}
+
+function capeTownCheckoutAccess(branch, req) {
+  return req.capeTownTerminalCashier ? Boolean(branch && branchPayloadIsEnabled(branch))
+    : emergencyAccess(branch, req.account, req.capeTownGrant);
+}
+
 async function capeTownInvoiceBalance(invoiceId, invoice, ledger, paymentLedger) {
   const [adjusted] = applyApprovedInvoiceLineVoids({
     invoiceLineVoidRequests: ledger.filter(({ type }) => type === "invoiceLineVoidRequest").map((event) => ({ ...event.payload, id: event.id })),
@@ -833,7 +853,10 @@ async function capeTownMpesaTransaction(client, account, requestId, method, refe
   return transaction;
 }
 
-router.post("/emergency-cashier/receipt-preview", requireCapeTownCashierAccess, async (req, res, next) => {
+router.post("/emergency-cashier/receipt-preview", requireCapeTownCashierAccess, handleCapeTownReceiptPreview);
+router.post("/terminal-cashier/receipt-preview", requireDevice, requireCapeTownTerminalCashier, handleCapeTownReceiptPreview);
+
+async function handleCapeTownReceiptPreview(req, res, next) {
   const { reference, totalCents } = req.body || {};
   if (typeof reference !== "string" || !/^[A-Z0-9]{4}$/.test(reference)
     || !Number.isSafeInteger(totalCents) || totalCents < 0) {
@@ -846,7 +869,7 @@ router.post("/emergency-cashier/receipt-preview", requireCapeTownCashierAccess, 
     if (/^emergency_mpesa_/.test(error.code || "")) return res.status(409).json({ error: error.code });
     next(error);
   }
-});
+}
 
 router.post("/emergency-cashier/void-request", requireCapeTownCashierAccess, async (req, res, next) => {
   const { invoiceId, reason } = req.body || {};
@@ -858,7 +881,7 @@ router.post("/emergency-cashier/void-request", requireCapeTownCashierAccess, asy
   try {
     client = await pool.connect();
     const result = await checkoutTransaction(client, "b_cpt", async () => {
-      if (!emergencyAccess(await emergencyBranch(client.query.bind(client)), req.account, req.capeTownGrant)) {
+      if (!capeTownCheckoutAccess(await emergencyBranch(client.query.bind(client)), req)) {
         throw syncEventError("emergency_access_unavailable");
       }
       const invoice = await existingEvent(client, invoiceId);
@@ -903,7 +926,10 @@ async function recordCapeTownPayment(client, { invoiceId, branchId, paymentId, t
   }, "payment", null, serverNow());
 }
 
-router.post("/emergency-cashier/invoice-payment", requireCapeTownCashierAccess, async (req, res, next) => {
+router.post("/emergency-cashier/invoice-payment", requireCapeTownCashierAccess, handleCapeTownInvoicePayment);
+router.post("/terminal-cashier/invoice-payment", requireDevice, requireCapeTownTerminalCashier, handleCapeTownInvoicePayment);
+
+async function handleCapeTownInvoicePayment(req, res, next) {
   const { invoiceId, reference, requestId, expectedBalanceCents, approvedPaymentCents } = req.body || {};
   if (typeof invoiceId !== "string" || !invoiceId || invoiceId.length > 180
     || typeof reference !== "string" || !/^[A-Z0-9]{4}$/.test(reference)
@@ -920,7 +946,7 @@ router.post("/emergency-cashier/invoice-payment", requireCapeTownCashierAccess, 
   try {
     client = await pool.connect();
     const result = await checkoutTransaction(client, branchId, async () => {
-      if (!emergencyAccess(await emergencyBranch(client.query.bind(client)), req.account, req.capeTownGrant)) {
+      if (!capeTownCheckoutAccess(await emergencyBranch(client.query.bind(client)), req)) {
         throw syncEventError("emergency_access_unavailable");
       }
       if (!isMySql && !isPgMem) await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", ["invoice:" + invoiceId]);
@@ -955,8 +981,9 @@ router.post("/emergency-cashier/invoice-payment", requireCapeTownCashierAccess, 
       const ts = serverNow();
       await recordCapeTownPayment(client, { invoiceId, branchId, paymentId, batchKey, ts,
         transactionId: transaction.id, paidCents: amount, account: req.account });
-      const receipt = { number: invoice.number || invoice.receiptNo || invoiceId, totalCents, paidCents: paidCents + amount, transactionId: transaction.id };
       const verifiedPayerName = transaction.payer_name?.trim().slice(0, 120);
+      const receipt = { number: invoice.number || invoice.receiptNo || invoiceId, totalCents, paidCents: paidCents + amount, transactionId: transaction.id,
+        ...(verifiedPayerName ? { customerName: verifiedPayerName } : {}) };
       const resultId = paymentId + "-result";
       const cursor = await insertAppendOnlyEvent(client, { id: resultId, branchId, clientTs: ts,
         payload: { id: resultId, invoiceId, branchId, paidCents: receipt.paidCents,
@@ -976,14 +1003,18 @@ router.post("/emergency-cashier/invoice-payment", requireCapeTownCashierAccess, 
     }
     next(error);
   } finally { client?.release(); }
-});
+}
 
-router.post("/emergency-cashier/checkout", requireEmergencyCashier, async (req, res, next) => {
+router.post("/emergency-cashier/checkout", requireEmergencyCashier, handleCapeTownCheckout);
+router.post("/terminal-cashier/checkout", requireDevice, requireCapeTownTerminalCashier, handleCapeTownCheckout);
+
+async function handleCapeTownCheckout(req, res, next) {
   const branchId = "b_cpt";
   const body = req.body || {};
   const { requestId, items, serviceType, paymentMethod, customerName, approvedPaymentCents } = body;
   const reference = typeof body.reference === "string" ? body.reference.trim().toUpperCase() : "";
-  if (!validCapeTownCart(body) || !["cash", "invoice", "mpesa_prompt", "mpesa_receipt"].includes(paymentMethod)
+  if (!validCapeTownCart(body) || (req.capeTownTerminalCashier && paymentMethod !== "mpesa_receipt")
+    || !["cash", "invoice", "mpesa_prompt", "mpesa_receipt"].includes(paymentMethod)
     || (paymentMethod === "mpesa_receipt" && (!/^(?:[A-Z0-9]{4}|[A-Z0-9]{8,20})$/.test(reference)
       || (approvedPaymentCents !== undefined && (!Number.isSafeInteger(approvedPaymentCents) || approvedPaymentCents <= 0))))) {
     return res.status(400).json({ error: "emergency_sale_invalid" });
@@ -1005,10 +1036,10 @@ router.post("/emergency-cashier/checkout", requireEmergencyCashier, async (req, 
         if (existing.type !== "invoice" || saved.cashierId !== req.account.id || saved.emergencyRequestHash !== fingerprint) {
           throw syncEventError("emergency_request_conflict");
         }
-        return { number: saved.number, totalCents: saved.totalCents, paidCents: saved.paidCents, transactionId: saved.kopokopoTransactionId };
+        return { number: saved.number, customerName: saved.customerName, totalCents: saved.totalCents, paidCents: saved.paidCents, transactionId: saved.kopokopoTransactionId };
       }
       const query = client.query.bind(client);
-      if (!emergencyAccess(await emergencyBranch(query), req.account, req.capeTownGrant)) throw syncEventError("emergency_access_unavailable");
+      if (!capeTownCheckoutAccess(await emergencyBranch(query), req)) throw syncEventError("emergency_access_unavailable");
       if (serviceType === "takeaway" && !emergencyTakeawayAllowed(req.account)) {
         throw syncEventError("takeaway_cashier_not_enabled");
       }
@@ -1023,7 +1054,7 @@ router.post("/emergency-cashier/checkout", requireEmergencyCashier, async (req, 
         id, branchId, clientTs: ts, payload: { id, branchId, ts, date: businessDateValue(ts), serviceType, customerName: invoiceCustomerName,
           cashierId: req.account.id, cashier: req.account.name, items: lines, totalCents, paidCents,
           method: mpesa ? "M-Pesa" : paymentMethod === "cash" ? "Cash" : "Invoice",
-          ...(transactionId ? { kopokopoTransactionId: transactionId } : {}), source: "emergency_browser", emergencyRequestHash: fingerprint },
+          ...(transactionId ? { kopokopoTransactionId: transactionId } : {}), source: req.capeTownTerminalCashier ? "cashier_terminal" : "emergency_browser", emergencyRequestHash: fingerprint },
       });
       await insertAppendOnlyEvent(client, event, "invoice", null, ts);
       let cursor = ts;
@@ -1041,7 +1072,7 @@ router.post("/emergency-cashier/checkout", requireEmergencyCashier, async (req, 
         cursor = await recordCapeTownPayment(client, { invoiceId: id, branchId, paymentId, transactionId, paidCents,
           account: req.account, batchKey: id, ts });
       }
-      return { number, totalCents, paidCents, transactionId, cursor };
+      return { number, customerName: invoiceCustomerName, totalCents, paidCents, transactionId, cursor };
     });
     const { cursor, ...result } = receipt;
     if (cursor) publishSyncChange({ sourceDeviceId: syncActorId(req), branchId, branchIds: [branchId], cursor,
@@ -1053,7 +1084,7 @@ router.post("/emergency-cashier/checkout", requireEmergencyCashier, async (req, 
     }
     next(error);
   } finally { client?.release(); }
-});
+}
 
 async function saleCatalogProducts(branchId, takeawaySource, query = q) {
   const records = await query(

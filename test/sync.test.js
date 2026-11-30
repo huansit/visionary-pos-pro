@@ -4253,6 +4253,44 @@ test("emergency browser checkout requires active access and saves a sale once", 
     .expect(({ body }) => assert.equal(body.transactionId, "cape-payment-test"));
   await call("post", "receipt-preview").send({ reference: "E128", totalCents: 2000 }).expect(409)
     .expect(({ body }) => assert.equal(body.error, "emergency_mpesa_used"));
+  const desktop = await activateTestTerminal("Cape Town Verified Payment Till", branchId);
+  const otherDesktop = await activateTestTerminal("Cape Town Other Payment Till", branchId);
+  const { body: desktopLogin } = await withTerminalAuth(request(app).post("/api/auth/login"), desktop, "2.0.99")
+    .send({ identifier: cashierId, pin: "7348", branchId }).expect(200);
+  const desktopCall = (route, terminal = desktop, token = desktopLogin.sessionToken) =>
+    withTerminalAuth(request(app).post("/api/sync/terminal-cashier/" + route), terminal, "2.0.99")
+      .set("X-Session-Token", token);
+  await desktopCall("receipt-preview", otherDesktop).send({ reference: "E128", totalCents: 2000 }).expect(401);
+  await desktopCall("receipt-preview", desktop, login.sessionToken).send({ reference: "E128", totalCents: 2000 }).expect(401);
+  await desktopCall("receipt-preview").send({ reference: "E128", totalCents: 2000 }).expect(409)
+    .expect(({ body }) => assert.equal(body.error, "emergency_mpesa_used"));
+  await pool.query(
+    "INSERT INTO kopokopo_transactions (id, webhook_event_id, reference, reference_last4, amount_cents, currency, status, branch_id, payer_name) VALUES ('cape-terminal-pay', 'cape-terminal-pay-event', 'CAPECODET987', 'T987', 750, 'KES', 'Received', $1, 'Terminal Payer')",
+    [branchId]
+  );
+  await withAdminSession(request(app).post("/api/sync/push")).send({ events: [
+    { id: "cape-terminal-payment-stock", type: "stockMovement", branchId, payload: { productId, branchId, qty: 2 } },
+  ] }).expect(200);
+  const terminalSale = { ...mpesaSale, requestId: "b8d9056b-a35c-4dc3-a9fc-21e40042fe33",
+    reference: "T987", approvedPaymentCents: 750 };
+  const { body: terminalReceipt } = await desktopCall("checkout").send(terminalSale).expect(200);
+  assert.equal(terminalReceipt.paidCents, 750);
+  assert.equal(terminalReceipt.customerName, "Terminal Payer");
+  await desktopCall("checkout").send(terminalSale).expect(200).expect(terminalReceipt);
+  await call("get", "sales").expect(200).expect(({ body }) => {
+    assert.ok(body.invoices.some((invoice) => invoice.number === terminalReceipt.number && invoice.outstandingCents === 1250));
+  });
+  await pool.query(
+    "INSERT INTO kopokopo_transactions (id, webhook_event_id, reference, reference_last4, amount_cents, currency, status, branch_id, payer_name) VALUES ('cape-terminal-balance', 'cape-terminal-balance-event', 'CAPECODET988', 'T988', 1250, 'KES', 'Received', $1, 'Terminal Payer')",
+    [branchId]
+  );
+  const terminalSettlement = { invoiceId: "inv-emergency-" + terminalSale.requestId, reference: "T988",
+    requestId: "94e291a2-7b6f-4201-9a8f-b504e5ede1d7", expectedBalanceCents: 1250, approvedPaymentCents: 1250 };
+  await desktopCall("invoice-payment").send(terminalSettlement).expect(200)
+    .expect(({ body }) => assert.equal(body.paidCents, 2000));
+  await call("get", "sales").expect(200).expect(({ body }) => {
+    assert.ok(body.invoices.some((invoice) => invoice.number === terminalReceipt.number && invoice.status === "Paid"));
+  });
   await request(app).get("/api/sync/pull").set("X-Session-Token", login.sessionToken).expect(401);
   await withAdminSession(request(app).post("/api/sync/emergency-cashier/access"))
     .send({ cashierIds: [], minutes: 0 }).expect(200);
