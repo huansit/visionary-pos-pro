@@ -871,7 +871,10 @@ async function handleCapeTownReceiptPreview(req, res, next) {
   }
 }
 
-router.post("/emergency-cashier/void-request", requireCapeTownCashierAccess, async (req, res, next) => {
+router.post("/emergency-cashier/void-request", requireCapeTownCashierAccess, handleCapeTownVoidRequest);
+router.post("/terminal-cashier/void-request", requireDevice, requireCapeTownTerminalCashier, handleCapeTownVoidRequest);
+
+async function handleCapeTownVoidRequest(req, res, next) {
   const { invoiceId, reason } = req.body || {};
   if (typeof invoiceId !== "string" || !invoiceId || invoiceId.length > 180
     || typeof reason !== "string" || reason.trim().length < 3 || reason.length > 240) {
@@ -907,7 +910,7 @@ router.post("/emergency-cashier/void-request", requireCapeTownCashierAccess, asy
     }
     next(error);
   } finally { client?.release(); }
-});
+}
 
 async function recordCapeTownPayment(client, { invoiceId, branchId, paymentId, transactionId, paidCents, account, batchKey, ts }) {
   const allocationId = transactionId ? `kpa_${randomUUID()}` : null;

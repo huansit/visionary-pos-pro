@@ -1702,6 +1702,7 @@ export type TerminalMpesaCheckout = { requestId: string; reference: string; paym
 
 type TerminalMpesaResult = { number: string; totalCents: number; paidCents: number; customerName?: string; transactionId: string };
 type TerminalMpesaOperations = {
+  "void-request": { body: { invoiceId: string; reason: string }; result: { id: string } };
   "receipt-preview": { body: { reference: string; totalCents: number }; result: { customerName: string; paymentCents: number } };
   checkout: { body: TerminalMpesaCheckout; result: TerminalMpesaResult };
   "invoice-payment": { body: { requestId: string; invoiceId: string; reference: string; expectedBalanceCents: number;

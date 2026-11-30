@@ -10157,3 +10157,6 @@ body {
 .cashier-sale-success strong{padding:8px 14px;border-radius:100px;background:#164731}
 @keyframes cashier-sale-confirm{0%,100%{opacity:0}12%,84%{opacity:1}}
 @media(prefers-reduced-motion:reduce){.cashier-sale-success{animation:none}}
+
+.cashier-paid-link{cursor:pointer;font:inherit}
+.cashier-paid-link:focus-visible{outline:2px solid #21764c;outline-offset:2px}

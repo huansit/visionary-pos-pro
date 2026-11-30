@@ -4291,6 +4291,18 @@ test("emergency browser checkout requires active access and saves a sale once", 
   await call("get", "sales").expect(200).expect(({ body }) => {
     assert.ok(body.invoices.some((invoice) => invoice.number === terminalReceipt.number && invoice.status === "Paid"));
   });
+  const desktopVoid = { invoiceId: terminalSettlement.invoiceId, reason: "Wrong invoice entry" };
+  await desktopCall("void-request", otherDesktop).send(desktopVoid).expect(401);
+  await desktopCall("void-request").send({ ...desktopVoid, invoiceId: "cape-sales-other-cashier" }).expect(404);
+  const { body: desktopVoidRequest } = await desktopCall("void-request").send(desktopVoid).expect(201);
+  await desktopCall("receipt-preview").send({ reference: "T988", totalCents: 1250 }).expect(409)
+    .expect(({ body }) => assert.equal(body.error, "emergency_mpesa_used"));
+  const approveDesktopVoid = { id: "cape-desktop-void-approved", type: "invoiceVoidDecision", branchId,
+    payload: { ...desktopVoid, requestId: desktopVoidRequest.id, decision: "approved" } };
+  await withAdminSession(request(app).post("/api/sync/push")).send({ events: [approveDesktopVoid] }).expect(200)
+    .expect(({ body }) => assert.ok(body.accepted.includes(approveDesktopVoid.id)));
+  await desktopCall("receipt-preview").send({ reference: "T987", totalCents: 750 }).expect(200);
+  await desktopCall("receipt-preview").send({ reference: "T988", totalCents: 1250 }).expect(200);
   await request(app).get("/api/sync/pull").set("X-Session-Token", login.sessionToken).expect(401);
   await withAdminSession(request(app).post("/api/sync/emergency-cashier/access"))
     .send({ cashierIds: [], minutes: 0 }).expect(200);

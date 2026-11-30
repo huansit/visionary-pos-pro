@@ -830,6 +830,7 @@ export default function App() {
   const [transferRequestOpen, setTransferRequestOpen] = useState(false);
   const [stockCountOpen, setStockCountOpen] = useState(false);
   const [invoiceListMode, setInvoiceListMode] = useState<InvoiceListMode | null>(null);
+  const [openPaidInvoices, setOpenPaidInvoices] = useState(false);
   const [invoiceDetail, setInvoiceDetail] = useState<{ invoice: Invoice; side: DrawerSide } | null>(null);
   const [updatePrompt, setUpdatePrompt] = useState<UpdatePrompt | null>(null);
   const [updateState, setUpdateState] = useState<CashierUpdateState>("idle");
@@ -1847,7 +1848,7 @@ export default function App() {
               <div className="takeaway"><span>Take away sales</span><strong>{money(serviceSales.takeaway)}</strong></div>
             </div>
             <div className="rail-sales-chips">
-              <div className="rail-chip paid"><b>{paidTodayCount}</b><span>Paid</span></div>
+              <button type="button" className="rail-chip paid cashier-paid-link" onClick={() => { setOpenPaidInvoices(true); setInvoiceListMode("invoices"); }}><b>{paidTodayCount}</b><span>Paid</span></button>
               <div className="rail-chip open"><b>{ordinaryOpenTodayCount}</b><span>Open</span></div>
               <div className="rail-chip pending"><b>{pendingTodayCount}</b><span>Pending</span></div>
             </div>
@@ -2242,22 +2243,20 @@ export default function App() {
         </Drawer>
       )}
       {invoiceListMode && (
-        <Drawer side="left" onClose={() => { setInvoiceListMode(null); focusSearch(); }} labelledBy="debts-center-title">
+        <Drawer side="left" onClose={() => { setInvoiceListMode(null); setOpenPaidInvoices(false); focusSearch(); }} labelledBy="debts-center-title">
           <DebtsCenterView
             mode={invoiceListMode}
-            allInvoices={myInvoices}
-            openInvoices={openInvoices}
-            currentOpenInvoices={currentOpenInvoices}
-            overdueInvoices={overdueInvoices}
+            initialPaid={openPaidInvoices}
+            allInvoices={businessDayInvoices}
             carriedDebts={carriedDebts}
             inventoryDebts={inventoryDebtEntries}
-            openTotalCents={openInvoiceTotal}
             carriedTotalCents={carriedDebtTotal}
             inventoryTotalCents={inventoryDebtTotal}
             businessDays={businessDays}
             dayClosedAt={dayClosedAt}
             onSelect={(invoice) => {
               setInvoiceListMode(null);
+              setOpenPaidInvoices(false);
               setInvoiceDetail({ invoice, side: "left" });
             }}
           />
@@ -2265,7 +2264,7 @@ export default function App() {
       )}
       {invoiceDetail && (
         <InvoiceDetailSlideOver
-          invoice={invoiceDetail.invoice}
+          invoice={invoices.find((item) => item.id === invoiceDetail.invoice.id) || invoiceDetail.invoice}
           side={invoiceDetail.side}
           sessionToken={sessionToken}
           account={account}
@@ -2318,7 +2317,11 @@ export default function App() {
           }}
           onRequestVoid={async (invoice, reason) => {
             if (!terminal || !account) return;
-            await requestInvoiceVoid(terminal, account, invoice, reason);
+            if (capeTownPaymentEnabled) {
+              await terminalMpesa(terminal, sessionToken, "void-request", { invoiceId: invoice.id, reason });
+            } else {
+              await requestInvoiceVoid(terminal, account, invoice, reason);
+            }
             const pendingInvoice = {
               ...invoice,
               voidRequestStatus: "pending" as const,
@@ -3305,6 +3308,7 @@ function InvoiceDetailSlideOver({
   const [openNote, setOpenNote] = useState(invoice.note || "");
   const [noteStatus, setNoteStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [voidReason, setVoidReason] = useState("");
+  const [voidError, setVoidError] = useState("");
   const [voidStatus, setVoidStatus] = useState<"idle" | "sending" | "error">("idle");
   const [mpesaState, setMpesaState] = useState<{ loading: boolean; error: string; transactions: MpesaTransaction[] }>({ loading: false, error: "", transactions: [] });
   const [selectedMpesaId, setSelectedMpesaId] = useState("");
@@ -3417,10 +3421,13 @@ function InvoiceDetailSlideOver({
     const reason = voidReason.trim();
     if (reason.length < 3 || voidStatus === "sending") return;
     setVoidStatus("sending");
+    setVoidError("");
     try {
       await onRequestVoid(invoice, reason);
       setVoidStatus("idle");
-    } catch {
+    } catch (error) {
+      setVoidError(error instanceof Error && error.message.includes("paid_invoice_requires_refund")
+        ? "This payment needs supervisor refund review." : terminalMpesaError(error));
       setVoidStatus("error");
     }
   }
@@ -3613,7 +3620,7 @@ function InvoiceDetailSlideOver({
             {invoice.voidRequestStatus === "rejected" && <em>Rejected</em>}
           </div>
           {invoice.voidRequestStatus === "pending" ? (
-            <p>Your request is pending approval. The invoice and stock remain unchanged until a supervisor approves it.</p>
+            <p>Awaiting supervisor approval. An approved void releases eligible M-Pesa receipts and restores stock.</p>
           ) : invoice.voidRequestStatus === "approved" ? (
             <p>This invoice was voided with supervisor authorization.</p>
           ) : (
@@ -3629,8 +3636,9 @@ function InvoiceDetailSlideOver({
                 }}
                 placeholder="Reason for void request"
                 rows={2}
+                maxLength={240}
               />
-              {voidStatus === "error" && <small>Could not send the request. Check the connection and try again.</small>}
+              {voidStatus === "error" && <small role="alert">{voidError || "Could not send the request. Try again."}</small>}
               <button type="button" disabled={voidReason.trim().length < 3 || voidStatus === "sending"} onClick={() => { void submitVoidRequest(); }}>
                 <Send size={16} />{voidStatus === "sending" ? "Sending..." : "Request supervisor void"}
               </button>
@@ -3649,13 +3657,10 @@ function InvoiceDetailSlideOver({
 
 function DebtsCenterView({
   mode,
+  initialPaid,
   allInvoices,
-  openInvoices,
-  currentOpenInvoices,
-  overdueInvoices,
   carriedDebts,
   inventoryDebts,
-  openTotalCents,
   carriedTotalCents,
   inventoryTotalCents,
   businessDays,
@@ -3663,13 +3668,10 @@ function DebtsCenterView({
   onSelect
 }: {
   mode: InvoiceListMode;
+  initialPaid: boolean;
   allInvoices: Invoice[];
-  openInvoices: Invoice[];
-  currentOpenInvoices: Invoice[];
-  overdueInvoices: Invoice[];
   carriedDebts: Invoice[];
   inventoryDebts: CashierJointDebtEntry[];
-  openTotalCents: number;
   carriedTotalCents: number;
   inventoryTotalCents: number;
   businessDays: BusinessDayPeriod[];
@@ -3677,7 +3679,7 @@ function DebtsCenterView({
   onSelect: (invoice: Invoice) => void;
 }) {
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<"all" | "open" | "overdue" | "paid" | "invoice" | "inventory">("all");
+  const [filter, setFilter] = useState<"all" | "open" | "overdue" | "paid" | "invoice" | "inventory">(initialPaid ? "paid" : "all");
   const [oldestFirst, setOldestFirst] = useState(mode === "debts");
   const [businessDaySelection, setBusinessDaySelection] = useState("current");
   const closedBusinessDays = useMemo(
@@ -3685,25 +3687,17 @@ function DebtsCenterView({
     [businessDays]
   );
   const selectedBusinessDay = closedBusinessDays.find((period) => period.id === businessDaySelection) || null;
-  const historicalInvoices = useMemo(() => {
-    if (!selectedBusinessDay) return [];
-    return allInvoices.filter((invoice) => {
-      const ts = Number(invoice.ts || 0);
-      return ts > selectedBusinessDay.startedAt
-        && ts <= selectedBusinessDay.endedAt
-        && invoice.voidRequestStatus !== "approved";
-    });
-  }, [allInvoices, selectedBusinessDay]);
-  const scopedInvoices = selectedBusinessDay ? historicalInvoices : openInvoices;
-  const scopedOpenInvoices = selectedBusinessDay
-    ? historicalInvoices.filter((invoice) => outstanding(invoice) > 0 && !isOverdueOpenInvoice(invoice))
-    : currentOpenInvoices;
-  const scopedOverdueInvoices = selectedBusinessDay
-    ? historicalInvoices.filter((invoice) => outstanding(invoice) > 0 && isOverdueOpenInvoice(invoice))
-    : overdueInvoices;
-  const scopedPaidInvoices = selectedBusinessDay
-    ? historicalInvoices.filter((invoice) => outstanding(invoice) <= 0)
-    : [];
+  const scopedInvoices = useMemo(() => allInvoices.filter((invoice) => {
+    const ts = Number(invoice.ts || 0);
+    if (selectedBusinessDay) return ts > selectedBusinessDay.startedAt && ts <= selectedBusinessDay.endedAt;
+    if (businessDaySelection === "all") return true;
+    return dayClosedAt ? ts > dayClosedAt : isToday(invoice.ts);
+  }), [allInvoices, selectedBusinessDay, businessDaySelection, dayClosedAt]);
+  const billableInvoices = scopedInvoices.filter((invoice) => invoice.voidRequestStatus !== "approved"
+    && !["void", "voided", "cancelled", "canceled"].includes(String(invoice.status).toLowerCase()));
+  const scopedOpenInvoices = billableInvoices.filter((invoice) => outstanding(invoice) > 0 && !isOverdueOpenInvoice(invoice));
+  const scopedOverdueInvoices = billableInvoices.filter((invoice) => outstanding(invoice) > 0 && isOverdueOpenInvoice(invoice));
+  const scopedPaidInvoices = billableInvoices.filter((invoice) => outstanding(invoice) <= 0);
   const customerDebts = useMemo(() => {
     const grouped = new Map<string, {
       key: string;
@@ -3730,25 +3724,23 @@ function DebtsCenterView({
     });
     return [...grouped.values()].sort((a, b) => b.amountCents - a.amountCents);
   }, [carriedDebts]);
-  const title = mode === "invoices" ? selectedBusinessDay ? "Business day invoices" : "Open & overdue invoices" : "Cashier debts";
+  const title = mode === "invoices" ? "Invoices" : "Cashier debts";
   const subline = mode === "invoices"
     ? selectedBusinessDay
-      ? `${formatBusinessDate(selectedBusinessDay.businessDate)} - ${historicalInvoices.length} invoices`
-      : `${currentOpenInvoices.length} open - ${overdueInvoices.length} overdue`
+      ? `${formatBusinessDate(selectedBusinessDay.businessDate)} - ${scopedInvoices.length} invoices`
+      : `${scopedOpenInvoices.length} open · ${scopedOverdueInvoices.length} overdue · ${scopedPaidInvoices.length} paid`
     : `${carriedDebts.length} invoice - ${inventoryDebts.length} missing inventory`;
   const scopeCount = mode === "invoices" ? scopedInvoices.length : carriedDebts.length + inventoryDebts.length;
   const totalForMode = mode === "invoices"
-    ? selectedBusinessDay
-      ? historicalInvoices.reduce((sum, invoice) => sum + Number(invoice.totalCents || 0), 0)
-      : openTotalCents
+    ? billableInvoices.reduce((sum, invoice) => sum + Number(invoice.totalCents || 0), 0)
     : carriedTotalCents + inventoryTotalCents;
   const searchTerm = query.trim().toLowerCase();
 
   useEffect(() => {
-    setFilter("all");
+    setFilter(initialPaid ? "paid" : "all");
     setOldestFirst(mode === "debts");
     setBusinessDaySelection("current");
-  }, [mode]);
+  }, [mode, initialPaid]);
 
   const visibleInvoices = useMemo(() => {
     const source = mode === "invoices"
@@ -3785,7 +3777,7 @@ function DebtsCenterView({
           <p>{subline}</p>
         </div>
         <div className="debts-total">
-          <span>{mode === "debts" ? "Total invoice + inventory debt" : selectedBusinessDay ? "Business day sales" : "Outstanding"}</span>
+          <span>{mode === "debts" ? "Total invoice + inventory debt" : "Sales total"}</span>
           <b>{money(totalForMode)}</b>
         </div>
       </header>
@@ -3795,6 +3787,7 @@ function DebtsCenterView({
           <span>Business day</span>
           <select value={businessDaySelection} onChange={(event) => { setBusinessDaySelection(event.target.value); setFilter("all"); }}>
             <option value="current">Current business day</option>
+            <option value="all">All business days</option>
             {closedBusinessDays.map((period) => <option key={period.id} value={period.id}>{formatBusinessDate(period.businessDate)}</option>)}
           </select>
           <small>{selectedBusinessDay ? `${formatBusinessDateTime(selectedBusinessDay.startedAt)} to ${formatBusinessDateTime(selectedBusinessDay.endedAt)}` : dayClosedAt ? `Since ${formatBusinessDateTime(dayClosedAt)}` : "No End of Day close recorded yet"}</small>
@@ -3823,7 +3816,7 @@ function DebtsCenterView({
             <>
               <button className={filter === "open" ? "active amber" : "amber"} type="button" onClick={() => setFilter("open")}>Open ({scopedOpenInvoices.length})</button>
               <button className={filter === "overdue" ? "active danger" : "danger"} type="button" onClick={() => setFilter("overdue")}>Overdue ({scopedOverdueInvoices.length})</button>
-              {selectedBusinessDay && <button className={filter === "paid" ? "active paid" : "paid"} type="button" onClick={() => setFilter("paid")}>Paid ({scopedPaidInvoices.length})</button>}
+              <button className={filter === "paid" ? "active paid" : "paid"} type="button" onClick={() => setFilter("paid")}>Paid ({scopedPaidInvoices.length})</button>
             </>
           ) : (
             <>
@@ -3872,7 +3865,8 @@ function DebtsCenterView({
           const displayLabel = label.trim().length > 1 ? label : invoice.number;
           const ageDays = invoiceAgeDays(invoice);
           const overdue = isOverdueOpenInvoice(invoice);
-          const paid = outstanding(invoice) <= 0;
+          const voided = invoice.voidRequestStatus === "approved" || ["void", "voided", "cancelled", "canceled"].includes(String(invoice.status).toLowerCase());
+          const paid = !voided && outstanding(invoice) <= 0;
           const ageText = ageDays <= 0 ? "Today" : `${ageDays}d`;
           return (
             <button className="debts-row" type="button" key={invoice.id} onClick={() => onSelect(invoice)}>
@@ -3882,9 +3876,9 @@ function DebtsCenterView({
                 <small title={invoice.number}>{middleReceipt(invoice.number)} &middot; {ageText}</small>
               </span>
               <span className={"debts-age " + (paid ? "paid" : mode === "debts" || overdue ? "overdue" : "recent")}>
-                {mode === "debts" ? "Invoice debt" : paid ? "Paid" : overdue ? "Overdue" : "Open"}
+                {voided ? "Voided" : invoice.voidRequestStatus === "pending" ? "Void pending" : mode === "debts" ? "Invoice debt" : paid ? "Paid" : overdue ? "Overdue" : "Open"}
               </span>
-              <strong>{money(paid ? invoice.totalCents : outstanding(invoice))}</strong>
+              <strong>{money(paid || voided ? invoice.totalCents : outstanding(invoice))}</strong>
               <ChevronRight size={18} />
             </button>
           );
