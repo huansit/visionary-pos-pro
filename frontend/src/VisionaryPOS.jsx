@@ -4257,6 +4257,7 @@ const REORDER_DEMAND_DAYS = 30;
 
 function buildStockMovementAnalysis(data, analysisDays = 28, options = {}) {
   const activeBranches = (data.branches || []).filter((entry) => entry.active !== false);
+  const activeBranchIds = new Set(activeBranches.map((entry) => entry.id));
   const end = now();
   const cutoff = end - analysisDays * 86400000;
   const productById = new Map((data.products || []).map((entry) => [entry.id, entry]));
@@ -4278,6 +4279,8 @@ function buildStockMovementAnalysis(data, analysisDays = 28, options = {}) {
   });
 
   (data.stockTransferRequests || []).forEach((request) => {
+    if (request.fromBranchId === request.toBranchId
+      || !activeBranchIds.has(request.fromBranchId) || !activeBranchIds.has(request.toBranchId)) return;
     if (decidedTransferRequestIds.has(String(request.id || "")) || String(request.status || "pending").toLowerCase() !== "pending") return;
     (request.items || []).forEach((item) => {
       const product = productById.get(item.productId);
@@ -15351,6 +15354,7 @@ function StockTabLegacy({ data, update, branch }) {
 function PurchasesTab({ data, update, branch, isAdmin, actor, onNavigate, onSyncNow }) {
   const cur = data.settings.currency;
   const activePurchaseBranches = data.branches.filter((entry) => entry.active !== false);
+  const includeBranchTransfers = activePurchaseBranches.length >= 2;
   const canPurchaseFor = (id) => activePurchaseBranches.some((entry) => entry.id === id);
   const defaultPurchaseBranch = canPurchaseFor(branch.id) ? branch.id : activePurchaseBranches[0]?.id || "";
   const [delConfirm, setDelConfirm] = useState(null); // { mode:"line"|"file", po?, key?, label }
@@ -15914,7 +15918,7 @@ function PurchasesTab({ data, update, branch, isAdmin, actor, onNavigate, onSync
   );
   const localNote = (lines, coverWeeks) => {
     const quoted = lines.filter((line) => line.hasQuote).length;
-    return `${lines.length} fast or medium mover(s) need supplier stock after open purchases and available branch transfers. `
+    return `${lines.length} fast or medium mover(s) need supplier stock after open purchases${includeBranchTransfers ? " and branch transfers" : ""}. `
       + `Weekly demand uses sales from the last ${REORDER_DEMAND_DAYS} days. The target covers ${coverWeeks} week${coverWeeks === 1 ? "" : "s"} of demand or the product’s reorder level, whichever is higher. `
       + `${quoted} item(s) use the cheapest saved supplier quote; the rest use branch average cost.`;
   };
@@ -16103,7 +16107,7 @@ function PurchasesTab({ data, update, branch, isAdmin, actor, onNavigate, onSync
             <button className="btn btn-ghost" disabled={!planProductId} onClick={addProductToPlan}><Plus /> Add product</button>
           </div>
           {planNote && <div className="insans" style={{ marginBottom: 12 }}>{planNote}</div>}
-          {plan.length === 0 ? <div className="notice">No {planMovementFilter === "active" ? "fast or medium" : planMovementFilter} movers need supplier stock at {data.branches.find((entry) => entry.id === planBranch)?.name || branch.name}. Open orders, pending transfers, and available stock at the other branch have already been considered.</div> : (
+          {plan.length === 0 ? <div className="notice">No {planMovementFilter === "active" ? "fast or medium" : planMovementFilter} movers need supplier stock at {data.branches.find((entry) => entry.id === planBranch)?.name || branch.name}. {includeBranchTransfers ? "The planner considered open orders, pending transfers, and available stock at other active branches." : "The planner considered open purchase orders."}</div> : (
             <>
               <div className="tablewrap tblscroll purchase-plan-table"><table className="tbl"><thead><tr>
                 <th><input type="checkbox" aria-label="Select all suggested products" checked={plan.length > 0 && plan.every((line) => line.selected !== false)} onChange={(event) => setPlan((lines) => lines.map((line) => ({ ...line, selected: event.target.checked })))} /></th>
@@ -16113,7 +16117,7 @@ function PurchasesTab({ data, update, branch, isAdmin, actor, onNavigate, onSync
                   <tr key={line.productId} className={line.selected === false ? "purchase-plan-unselected" : ""}>
                     <td><input type="checkbox" aria-label={`Select ${line.name}`} checked={line.selected !== false} onChange={(event) => setLine(line.productId, { selected: event.target.checked })} /></td>
                     <td><span className={`movement-badge ${line.tier}`}>{line.manuallyAdded ? "added" : line.tier}</span></td>
-                    <td className="purchase-plan-product"><div className="nm">{line.name}</div><div className="mt2">{line.manuallyAdded ? `${line.sku || "No SKU"} · ${line.onHand} on hand · manually added` : `${line.sku} · target ${line.targetStock} · incoming ${line.incomingQty} · transfer ${line.transferQty}`}</div></td>
+                    <td className="purchase-plan-product"><div className="nm">{line.name}</div><div className="mt2">{line.manuallyAdded ? `${line.sku || "No SKU"} · ${line.onHand} on hand · manually added` : `${line.sku} · target ${line.targetStock} · incoming ${line.incomingQty}${includeBranchTransfers ? ` · transfer ${line.transferQty}` : ""}`}</div></td>
                     <td className="amt">{Number(line.weeklyDemand.toFixed(1))}</td>
                     <td className="amt">{line.onHand}</td>
                     <td><input className="input" aria-label={`Order amount for ${line.name}`} style={{ width: 78, height: 36, fontFamily: "var(--font-mono)" }} inputMode="numeric" value={line.qty} onChange={(event) => setLine(line.productId, { qty: parseInt(event.target.value.replace(/\D/g, ""), 10) || 0 })} /></td>
