@@ -3118,9 +3118,9 @@ function SupervisorStockCountView({
         const systemQty = productStock(product);
         return <article className={"stock-count-row" + (hasCount ? " is-reviewed" : "")} key={product.id}>
           <div className="stock-count-product"><b>{product.name}</b><span>{product.sku || product.barcode || "No SKU"}<i />System {systemQty}</span></div>
-          <div className="stock-count-locations">
+          <div className={"stock-count-locations" + (showFridge ? " has-fridge" : "")}>
             {locations.map((location) => (
-              <label key={location}>{location === "fridge" ? "Fridge" : "Shelves"}
+              <label key={location} className={"count-" + location}>{location === "fridge" ? "Fridge" : "Shelves"}
                 <input inputMode="numeric" aria-label={location + " count for " + product.name}
                   ref={location === "shelves" ? (node) => { if (node) countInputs.current.set(product.id, node); else countInputs.current.delete(product.id); } : undefined}
                   value={counts[product.id]?.[location] ?? ""}

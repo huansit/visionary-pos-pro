@@ -9957,9 +9957,12 @@ body {
 .stock-count-product i { width: 3px; height: 3px; flex: 0 0 auto; border-radius: 50%; background: #64748b; }
 
 .stock-count-input label { display: block; margin: 0 0 4px 2px; color: #94a3b8; font-size: 10px; font-weight: 900; letter-spacing: .06em; text-transform: uppercase; }
-.stock-count-locations { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: 5px; }
-.stock-count-locations label { display: grid; gap: 3px; font-size: 11px; }
-.stock-count-locations input { width: 100%; min-width: 0; padding: 5px 3px; text-align: center; }
+.stock-count-locations { display: grid; grid-template-columns: minmax(0, 1fr); align-items: end; gap: 5px; }
+.stock-count-locations.has-fridge { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.stock-count-locations label { display: grid; gap: 3px; min-width: 0; font-size: 11px; font-weight: 700; }
+.stock-count-locations .count-shelves { color: #fde68a; --count-bg: #3b270e; --count-border: #b98537; }
+.stock-count-locations .count-fridge { color: #bae6fd; --count-bg: #142e4a; --count-border: #659bc8; }
+.stock-count-locations input { width: 100%; min-width: 0; padding: 5px 3px; text-align: center; color: inherit; background: var(--count-bg); border: 1px solid var(--count-border); border-radius: 6px; }
 .stock-count-locations strong { grid-column: 1 / -1; font-size: 12px; }
 .stock-count-fridge-picker { margin: 8px 0; }
 .stock-count-fridge-picker summary { cursor: pointer; font-weight: 700; width: fit-content; }

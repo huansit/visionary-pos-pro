@@ -3398,7 +3398,7 @@ function PhysicalCountInput({ item, fridgeSelected, disabled, productName, input
     shelves.current?.blur();
     onNext?.();
   };
-  const field = (key, label, ref, next) => <label className="physical-count-location">
+  const field = (key, label, ref, next) => <label className={"physical-count-location " + (key === "fridgeQty" ? "count-fridge" : "count-shelves")}>
     <span>{label}</span>
     <input ref={(node) => { ref.current = node; if (key === "shelvesQty") inputRef?.(node); }}
       className="input" disabled={disabled} inputMode="numeric" enterKeyHint="next"
@@ -3419,8 +3419,10 @@ function PhysicalCountInput({ item, fridgeSelected, disabled, productName, input
       }} />
   </label>;
   return <div className="physical-count-entry physical-count-split">
-    {field("shelvesQty", "Shelves", shelves, () => showFridge ? fridge.current?.focus() : advance())}
-    {showFridge && field("fridgeQty", "Fridge", fridge, advance)}
+    <div className={"physical-count-fields" + (showFridge ? " has-fridge" : "")}>
+      {field("shelvesQty", "Shelves", shelves, () => showFridge ? fridge.current?.focus() : advance())}
+      {showFridge && field("fridgeQty", "Fridge", fridge, advance)}
+    </div>
     {showFridge && <strong className="physical-count-total" aria-label={"Total count for " + productName}>Total {total ?? "—"}</strong>}
     {!disabled && <button type="button" className="btn sm btn-ghost physical-count-next"
       aria-label={"Save count for " + productName + " and go to next product"}
@@ -6011,8 +6013,13 @@ body{overscroll-behavior:none}
 .stock-count-table input{scroll-margin-block:12px}
 .physical-count-next{display:none}
 .physical-count-entry.physical-count-split{display:flex;align-items:end;gap:8px;flex-wrap:wrap}
-.physical-count-location{display:grid;gap:4px;width:76px;font-size:12px}
-.physical-count-location .input{width:100%;min-width:0;font-family:var(--font-mono)}
+.physical-count-fields{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;width:min(100%,76px)}
+.physical-count-fields.has-fridge{grid-template-columns:repeat(2,minmax(0,1fr));width:min(100%,158px)}
+.physical-count-location{display:grid;gap:4px;min-width:0;font-size:12px;font-weight:700}
+.physical-count-location .input{width:100%;min-width:0;padding-inline:6px;font-family:var(--font-mono);color:inherit;background:var(--count-bg);border-color:var(--count-border)}
+.physical-count-location.count-shelves{color:#78350f;--count-bg:#fffbeb;--count-border:#d6a659}
+.physical-count-location.count-fridge{color:#164e80;--count-bg:#eff8ff;--count-border:#7cb4e2}
+.physical-count-location > span{width:fit-content;background:var(--count-bg);padding-inline:4px;border-radius:3px}
 .physical-count-total{white-space:nowrap;align-self:center}
 .fridge-product-picker{margin:8px 0 12px}
 .fridge-product-picker summary{cursor:pointer;font-weight:600;width:fit-content}
