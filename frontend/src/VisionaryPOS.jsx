@@ -6111,23 +6111,25 @@ body{overscroll-behavior:none}
 .emergency-products{display:grid;gap:6px;max-height:34vh;overflow:auto}
 .emergency-products .btn{justify-content:space-between;min-height:44px;height:auto;white-space:normal;text-align:left}
 .emergency-products .btn span:last-child{text-align:right;flex-shrink:0}
-.cape-login{min-height:100dvh;display:grid;grid-template-columns:1fr 1fr;color:#f8fafc;background:radial-gradient(ellipse at 15% 25%,#183751,transparent 50%),#0b1424}
-.cape-login-brand,.cape-login-stage{display:flex;align-items:center;justify-content:center;padding:clamp(20px,5vw,64px)}
-.cape-login-stage{border-left:1px solid #283548;background:#0c1525aa}
-.cape-login-brand strong{display:block;font-size:clamp(36px,6vw,78px);letter-spacing:-.055em;line-height:1}
-.cape-login-mark{display:block;width:clamp(144px,23vw,260px);height:auto;aspect-ratio:1;border-radius:17px;margin-bottom:17px;background:#000;object-fit:contain}
-.cape-login-brand p,.cape-login-card p{color:#a7b6cc;margin:8px 0 0}
-.cape-login-card{width:min(100%,460px);padding:clamp(20px,4vw,36px);border:1px solid #35435a;border-radius:22px;background:#141f33;box-shadow:0 20px 60px #05091366}
-.cape-login-card h1{margin:6px 0 0;font-size:clamp(25px,4vw,34px);letter-spacing:-.04em}
-.cape-login-card .eyebrow{color:#8dc6ff}
-.cape-login-form{display:grid;gap:14px;margin-top:22px}
-.cape-login-form label{display:grid;gap:6px;color:#dbe5f4;font-weight:650}
-.cape-login-input{display:flex;align-items:center;gap:10px;min-height:48px;padding:0 12px;border:1px solid #506079;border-radius:10px;background:#0c1628;color:#acc3e1}
-.cape-login-input:focus-within{outline:2px solid #80baff;outline-offset:1px}
-.cape-login-input input{width:100%;min-width:0;min-height:46px;border:0;outline:0;background:transparent;color:#f8fafc;font:inherit;font-size:16px}
-.cape-login-form .btn{min-height:48px;justify-content:center;background:#83c4ff;color:#0b1828;font-weight:800}
-.cape-login-form [role=alert]{color:#ffc0c1;margin:0}
-@media(max-width:680px){.cape-login{grid-template-columns:1fr;align-content:start}.cape-login-brand{padding-bottom:12px}.cape-login-mark{width:128px;margin-bottom:0}.cape-login-stage{border:0;background:none;padding-top:8px}}
+.vpos.cape-login{height:auto;min-height:100dvh;padding:0;display:grid;grid-template-columns:minmax(0,3fr) minmax(320px,2fr);align-items:stretch;isolation:isolate;color:#fff8eb;background:#080809;color-scheme:dark}
+.vpos.cape-login::before{inset:0;width:auto;height:auto;transform:none;border-radius:0;z-index:-2;background:var(--cape-art) center/cover no-repeat;opacity:.22;filter:blur(22px)}
+.cape-login-brand{display:grid;place-items:center;min-width:0;min-height:100dvh;background:radial-gradient(ellipse at center,#050505 60%,transparent 100%)}
+.cape-login-mark{display:block;width:min(100%,100dvh);aspect-ratio:1;object-fit:contain;mask-image:radial-gradient(ellipse at center,#000 65%,transparent 100%)}
+.cape-login-stage{display:grid;place-items:center;padding:clamp(20px,5vw,72px);background:linear-gradient(90deg,transparent,#080809c4 45%)}
+.cape-login-card{width:min(100%,460px);padding:clamp(22px,3.5vw,42px);border:1px solid #ddae694a;border-radius:22px;background:#151313;box-shadow:0 28px 72px #0008}
+.cape-login-card h1{margin:8px 0 0;font-size:clamp(28px,3vw,42px);letter-spacing:-.045em;line-height:1.12}
+.cape-login-card .eyebrow{color:#e5b879}
+.cape-login-card p{margin:10px 0 0;color:#c1b5a7;font-size:14px;line-height:1.5}
+.cape-login-form{display:grid;gap:16px;margin-top:24px}
+.cape-login-form label{display:grid;gap:7px;color:#f1e4d1;font-size:14px;font-weight:650}
+.cape-login-input{display:flex;align-items:center;gap:10px;min-height:50px;padding:0 12px;border:1px solid #695647;border-radius:11px;background:#0e0c0c;color:#d7ad76}
+.cape-login-input:focus-within{outline:2px solid #f0c487;outline-offset:2px}
+.cape-login-input input{width:100%;min-width:0;min-height:48px;border:0;outline:0;background:transparent;color:#fff8eb;font:inherit;font-size:16px}
+.cape-login-input input:-webkit-autofill{box-shadow:0 0 0 1000px #0e0c0c inset;-webkit-text-fill-color:#fff8eb;caret-color:#fff8eb}
+.cape-login-form .btn{min-height:50px;justify-content:center;background:linear-gradient(110deg,#f5d9a4,#dca65e);color:#251709;font-weight:800}
+.cape-login-form .btn:focus-visible{outline:2px solid #fff2d3;outline-offset:3px}
+.cape-login-form [role=alert]{color:#ffc0b9;margin:0}
+@media(max-width:720px){.vpos.cape-login{grid-template-columns:1fr;align-content:start}.cape-login-brand{min-height:0}.cape-login-mark{width:min(100%,420px)}.cape-login-stage{padding:0 16px max(22px,env(safe-area-inset-bottom));background:none}}
 @media(max-width:640px){
   .mobile-count-list{overflow:visible;border:0}
   .mobile-count-list :is(.tbl,.table){display:block;min-width:0;width:100%}
@@ -7718,10 +7720,10 @@ function EmergencyCashier() {
       setMessage(describe(error));
     } finally { requestInFlight.current = false; setBusy(false); }
   };
-  if (!account) return <main className="vpos cape-login"><style>{css}</style>
-    <div className="cape-login-brand"><div>
+  if (!account) return <main className="vpos cape-login" style={{ "--cape-art": `url("${import.meta.env.BASE_URL}cape-town-lounge.png")` }}><style>{css}</style>
+    <div className="cape-login-brand">
       <img className="cape-login-mark" src={import.meta.env.BASE_URL + "cape-town-lounge.png"} alt="Cape Town Lounge" />
-    </div></div>
+    </div>
     <div className="cape-login-stage">
       <section className="cape-login-card" aria-labelledby="cape-login-title">
         <div className="eyebrow">Cape Town Cashier</div>
