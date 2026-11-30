@@ -6108,6 +6108,21 @@ body{overscroll-behavior:none}
 .cape-register-actions .btn,.cape-product-search .btn{padding-inline:12px}
 .cape-register .emergency-products .btn{gap:8px}
 .cape-register .emergency-products .btn span:last-child{flex:0 1 auto}
+.vpos .cape-sale-confirmation{position:fixed;z-index:100001;inset-inline-end:max(16px,env(safe-area-inset-right));bottom:calc(16px + env(safe-area-inset-bottom));width:min(380px,calc(100% - 32px));box-sizing:border-box;display:grid;grid-template-columns:44px minmax(0,1fr) 44px;align-items:center;gap:10px;padding:12px;color:#f2fff7;background:#123a2c;border:1px solid #408162;border-radius:16px;box-shadow:0 12px 36px #10271f40;animation:cape-sale-arrive .24s ease-out both}
+.vpos .cape-sale-success{position:fixed;z-index:100001;inset:0;display:grid;place-content:center;justify-items:center;gap:12px;padding:20px;text-align:center;color:#fff;background:#101e1766;pointer-events:none;animation:cape-sale-success-flash 1.8s ease both}
+.cape-sale-success-tick{display:grid;place-items:center;width:104px;height:104px;border-radius:50%;background:#23a65f;color:#fff;box-shadow:0 0 0 10px #b4f2cb80,0 12px 40px #0d26166b;animation:cape-sale-check .35s ease-out both}
+.cape-sale-success strong{padding:6px 14px;border-radius:20px;background:#123a2c;font-size:18px}
+@keyframes cape-sale-success-flash{0%,100%{opacity:0}12%,84%{opacity:1}}
+@media (prefers-reduced-motion:reduce){.vpos .cape-sale-success,.cape-sale-success-tick{animation:none}}
+.cape-sale-confirmation-icon{display:grid;place-items:center;width:44px;height:44px;color:#123a2c;background:#b4f2cb;border-radius:50%;animation:cape-sale-check .35s .08s ease-out both}
+.cape-sale-confirmation-copy{display:grid;gap:2px;overflow-wrap:anywhere}
+.cape-sale-confirmation-copy strong{font-size:17px}
+.cape-sale-confirmation-copy small{color:#d0e8dc}
+.vpos .cape-sale-confirmation-close{width:44px;height:44px;display:grid;place-items:center;color:inherit;background:#ffffff17;border:1px solid #ffffff30;border-radius:10px;cursor:pointer}
+.cape-sale-confirmation-close:focus-visible{outline:2px solid #b4f2cb;outline-offset:2px}
+@keyframes cape-sale-arrive{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:translateY(0)}}
+@keyframes cape-sale-check{0%{transform:scale(.65);opacity:0}70%{transform:scale(1.08)}100%{transform:scale(1);opacity:1}}
+@media (prefers-reduced-motion:reduce){.vpos .cape-sale-confirmation,.cape-sale-confirmation-icon{animation:none}}
 .cape-sale-feedback{margin:0;padding:10px 12px;border:1px solid var(--border);border-radius:10px}
 .cape-sales-summary{display:grid;gap:10px;padding:14px}
 .cape-sales-summary h2{font-size:17px}
@@ -7950,7 +7965,7 @@ function EmergencyCashier() {
         </div>
       </header>
       {message && <p className="panel cape-sale-feedback" role="alert">{message}</p>}
-      {receipt && <p className="panel cape-sale-feedback" role="status"><b>{receipt.number}</b> · {fmt(receipt.totalCents, "KES")} · {receipt.paymentMethod?.startsWith("mpesa_") ? "M-Pesa paid" : receipt.paidCents ? "Cash paid" : "Unpaid invoice"}</p>}
+
       <CapeTownCashierSales token={token} latestReceipt={receipt?.number} businessDays={catalog?.businessDays} />
       {newMpesa.latest && <div className="panel cape-sale-feedback cape-mpesa-alert">
         <div><span role="status">New M-Pesa payment · {fmt(newMpesa.latest.amountCents, newMpesa.latest.currency || "KES")}</span>{" "}
@@ -8020,6 +8035,7 @@ function EmergencyCashier() {
         {!pending && !catalog && <p>Refresh stock to reopen the sales screen.</p>}
       </form>
     </div>
+    {receipt && <CapeTownSaleConfirmation key={receipt.number} receipt={receipt} />}
     {scanner && <CameraBarcodeScanner onClose={() => setScanner(false)} onScan={(barcode) => {
       const product = products.find((p) => productMatchesBarcode(p, barcode));
       if (product && add(product)) { setScanner(false); return true; }
@@ -8029,6 +8045,31 @@ function EmergencyCashier() {
       return false;
     }} />}
   </main>;
+}
+
+function CapeTownSaleConfirmation({ receipt }) {
+  const [visible, setVisible] = useState(true);
+  const paid = receipt.paidCents > 0;
+  useEffect(() => {
+    const timeout = window.setTimeout(() => setVisible(false), paid ? 1800 : 8000);
+    return () => window.clearTimeout(timeout);
+  }, [paid]);
+  if (!visible) return null;
+  if (paid) return <div className="cape-sale-success" role="status">
+    <span className="cape-sale-success-tick" aria-hidden="true"><Check size={60} strokeWidth={3} /></span>
+    <strong>Sale complete · {fmt(receipt.totalCents, "KES")}</strong>
+  </div>;
+  return <aside className="cape-sale-confirmation" aria-label="Checkout confirmation">
+    <span className="cape-sale-confirmation-icon" aria-hidden="true"><Check size={24} strokeWidth={3} /></span>
+    <div className="cape-sale-confirmation-copy" role="status">
+      <strong>Invoice saved</strong>
+      <span>{fmt(receipt.totalCents, "KES")} · Unpaid</span>
+      <small>{receipt.number}</small>
+    </div>
+    <button type="button" className="cape-sale-confirmation-close" aria-label="Dismiss confirmation" onClick={() => setVisible(false)}>
+      <X size={18} aria-hidden="true" />
+    </button>
+  </aside>;
 }
 
 function CapeTownBusinessDayFilter({ businessDays = [], value, onChange, includeDateRanges = false }) {
