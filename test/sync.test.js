@@ -4112,9 +4112,13 @@ test("emergency browser checkout requires active access and saves a sale once", 
   await pool.query(
     `INSERT INTO kopokopo_incoming_payment_requests
       (id, idempotency_key, branch_id, till_number, amount_cents, status, provider_transaction_id, expires_at, created_by)
-     VALUES ('cape-prompt-request', $1, $2, '123456', 2000, 'completed', 'cape-prompt-payment', $3, $4)`,
+     VALUES ('cape-prompt-request', $1, $2, '123456', 2000, 'failed', 'cape-prompt-payment', $3, $4)`,
     [promptKey, branchId, new Date(Date.now() + 60_000), cashierId]
   );
+  await pool.query("UPDATE kopokopo_incoming_payment_requests SET last_error = 'kopokopo_prompt_setup' WHERE id = 'cape-prompt-request'");
+  await call("post", "checkout").send(promptSale).expect(409)
+    .expect(({ body }) => assert.equal(body.error, "emergency_mpesa_prompt_setup"));
+  await pool.query("UPDATE kopokopo_incoming_payment_requests SET status = 'completed', last_error = NULL WHERE id = 'cape-prompt-request'");
   await call("post", "checkout").send(promptSale).expect(200).expect(({ body }) => assert.equal(body.paidCents, 2000));
   await withAdminSession(request(app).post("/api/sync/push")).send({ events: [
     { id: "cape-sales-debt", type: "invoice", branchId, payload: {

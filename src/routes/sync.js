@@ -7,7 +7,7 @@ import { isMySql, isPgMem, pool, q, serverNow } from "../db.js";
 import { loadUserSession, requireDevice, requireOwnerOrAdmin } from "../auth.js";
 import { addRealtimeClient, getLatestRealtimeChange, getRealtimeVersion, publishSyncChange } from "../realtime.js";
 import { kopokopoConfigForBranch } from "../services/kopokopo.js";
-import { createTrackedKopokopoIncomingPayment } from "../services/kopokopoIncomingPayments.js";
+import { classifyKopokopoPromptFailure, createTrackedKopokopoIncomingPayment } from "../services/kopokopoIncomingPayments.js";
 
 const router = Router();
 
@@ -747,6 +747,14 @@ function capeTownPromptKey(account, requestId) {
   return "cape-pos:" + createHash("sha256").update(account.id + ":" + requestId).digest("hex");
 }
 
+const capeTownPromptFailures = {
+  kopokopo_prompt_setup: "emergency_mpesa_prompt_setup",
+  kopokopo_prompt_funds: "emergency_mpesa_prompt_funds",
+  kopokopo_prompt_cancelled: "emergency_mpesa_prompt_cancelled",
+  kopokopo_prompt_timeout: "emergency_mpesa_prompt_timeout",
+  kopokopo_prompt_phone: "emergency_mpesa_prompt_phone",
+};
+
 router.post("/emergency-cashier/mpesa-prompt", requireCapeTownCashierAccess, async (req, res, next) => {
   const body = req.body || {};
   const rawPhone = typeof body.phoneNumber === "string" ? body.phoneNumber.trim() : "";
@@ -770,6 +778,14 @@ router.post("/emergency-cashier/mpesa-prompt", requireCapeTownCashierAccess, asy
   } catch (error) {
     if (/^emergency_/.test(error.code || "")) return res.status(409).json({ error: error.code });
     if (error.message === "kopokopo_idempotency_key_reused") return res.status(409).json({ error: "emergency_request_conflict" });
+    if (["kopokopo_branch_till_not_configured", "kopokopo_till_branch_mismatch", "kopokopo_not_configured"].includes(error.message)
+      || [401, 403].includes(Number(error.providerStatus))) {
+      return res.status(409).json({ error: "emergency_mpesa_prompt_setup" });
+    }
+    if (error.providerStatus >= 400 && error.providerStatus < 500) {
+      const reason = capeTownPromptFailures[classifyKopokopoPromptFailure(error.providerMessage)] || "emergency_mpesa_prompt_rejected";
+      return res.status(409).json({ error: reason });
+    }
     next(error);
   }
 });
@@ -778,10 +794,14 @@ async function capeTownMpesaTransaction(client, account, requestId, method, refe
   let transactionId;
   if (method === "mpesa_prompt") {
     const { rows: [prompt] } = await client.query(
-      "SELECT status, amount_cents, provider_transaction_id FROM kopokopo_incoming_payment_requests WHERE idempotency_key = $1 AND branch_id = 'b_cpt' AND created_by = $2",
+      "SELECT status, amount_cents, provider_transaction_id, last_error FROM kopokopo_incoming_payment_requests WHERE idempotency_key = $1 AND branch_id = 'b_cpt' AND created_by = $2",
       [capeTownPromptKey(account, requestId), account.id]
     );
-    if (["failed", "cancelled", "canceled", "expired"].includes(prompt?.status)) throw syncEventError("emergency_mpesa_prompt_failed");
+    if (["failed", "cancelled", "canceled", "expired"].includes(prompt?.status)) {
+      const reason = capeTownPromptFailures[prompt.last_error]
+        || (prompt.status === "expired" ? "emergency_mpesa_prompt_timeout" : "emergency_mpesa_prompt_failed");
+      throw syncEventError(reason);
+    }
     if (!prompt || prompt.status !== "completed" || !prompt.provider_transaction_id) throw syncEventError("emergency_mpesa_pending");
     if (Number(prompt.amount_cents) !== totalCents) throw syncEventError("emergency_mpesa_mismatch");
     transactionId = prompt.provider_transaction_id;

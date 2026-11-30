@@ -7732,7 +7732,13 @@ function EmergencyCashier() {
     emergency_mpesa_pending: "Waiting for a verified M-Pesa payment. The sale will finish automatically when it matches.",
     emergency_mpesa_mismatch: "That M-Pesa receipt is unavailable, already used, or has a different amount.",
     emergency_mpesa_ambiguous: "More than one receipt matches those four characters and the sale amount. Ask an admin to clear the invoice using the full receipt.",
-    emergency_mpesa_prompt_failed: "The M-Pesa prompt was declined, failed, or expired.",
+    emergency_mpesa_prompt_failed: "M-Pesa reported that the request failed. Check receipts before sending another prompt.",
+    emergency_mpesa_prompt_setup: "Kopo Kopo rejected the Cape Town till or merchant setup. Ask an admin to check STK Push access.",
+    emergency_mpesa_prompt_funds: "M-Pesa reported insufficient funds.",
+    emergency_mpesa_prompt_cancelled: "The M-Pesa prompt was cancelled.",
+    emergency_mpesa_prompt_timeout: "The M-Pesa prompt expired before payment was confirmed.",
+    emergency_mpesa_prompt_phone: "M-Pesa rejected the customer’s phone number. Check the number and try again.",
+    emergency_mpesa_prompt_rejected: "Kopo Kopo rejected the prompt before confirming payment. Check the phone and use the till if needed.",
     emergency_mpesa_unavailable: "M-Pesa prompts are unavailable for this branch.",
     inventory_write_busy_retry: "The till is busy. Retry this sale in a moment.",
     invalid_or_missing_user_session: "Your session expired. Sign in again to retry the same sale.",
@@ -7811,7 +7817,7 @@ function EmergencyCashier() {
       setPaymentWaiting(error.message === "emergency_mpesa_pending");
       if (["emergency_stock_changed", "emergency_price_changed", "emergency_sale_invalid", "takeaway_cashier_not_enabled",
         "emergency_access_unavailable", "emergency_request_conflict", "emergency_mpesa_mismatch", "emergency_mpesa_ambiguous",
-        "emergency_mpesa_unavailable", "emergency_mpesa_prompt_failed"].includes(error.message)) {
+        "emergency_mpesa_unavailable"].includes(error.message) || error.message.startsWith("emergency_mpesa_prompt_")) {
         sessionStorage.removeItem(requestKey(account.id));
         setPending(null);
         await loadCatalog().catch(() => setCatalog(null));

@@ -210,6 +210,17 @@ function validateRequestInput(input, config) {
   return { idempotencyKey, branchId, tillNumber, amountCents };
 }
 
+export function classifyKopokopoPromptFailure(messages) {
+  const detail = (Array.isArray(messages) ? messages : [messages])
+    .filter((message) => typeof message === "string").join(" ").toLowerCase();
+  if (/initiator|merchant|till|unauthori[sz]ed|forbidden/.test(detail)) return "kopokopo_prompt_setup";
+  if (/insufficient (?:funds|balance)/.test(detail)) return "kopokopo_prompt_funds";
+  if (/cancel(?:led|ed)|declined by|rejected by/.test(detail)) return "kopokopo_prompt_cancelled";
+  if (/timed?\s*out|timeout|expired/.test(detail)) return "kopokopo_prompt_timeout";
+  if (/invalid.*(?:phone|msisdn|subscriber)|(?:phone|msisdn|subscriber).*invalid/.test(detail)) return "kopokopo_prompt_phone";
+  return "kopokopo_provider_payment_failed";
+}
+
 export async function createTrackedKopokopoIncomingPayment(input, config = kopokopoConfig()) {
   const validated = validateRequestInput(input, config);
   await ready;
@@ -406,7 +417,7 @@ async function reconcileKopokopoIncomingPaymentRequestNow(id, config = null, sup
   try {
     const attributes = await readKopokopoIncomingPayment(location, providerConfig, suppliedAccessToken);
     const providerStatus = text(attributes?.status) || "Pending";
-    const providerFailed = providerStatus.toLowerCase() === "failed";
+    const providerFailed = ["failed", "cancelled", "canceled", "expired", "declined"].includes(providerStatus.toLowerCase());
     if (providerFailed) {
       if (identityEnrichment) {
         await q(
@@ -421,9 +432,9 @@ async function reconcileKopokopoIncomingPaymentRequestNow(id, config = null, sup
       await q(
         `UPDATE kopokopo_incoming_payment_requests
             SET status = 'failed', provider_status = $2, attempts = $3, next_check_at = NULL,
-                last_error = 'kopokopo_provider_payment_failed', updated_at = ${isMySql ? "NOW()" : "now()"}
+                last_error = $4, updated_at = ${isMySql ? "NOW()" : "now()"}
           WHERE id = $1`,
-        [id, providerStatus, attempts]
+        [id, providerStatus, attempts, classifyKopokopoPromptFailure([providerStatus, ...(Array.isArray(attributes?.event?.errors) ? attributes.event.errors : [])])]
       );
       return publicRequest(await findRequestById(id));
     }
