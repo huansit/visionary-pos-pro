@@ -820,7 +820,6 @@ export default function App() {
   const [error, setError] = useState("");
   const [receipt, setReceipt] = useState<Receipt | null>(null);
   const [lastReceipt, setLastReceipt] = useState<Receipt | null>(null);
-  const [checkoutFingerprintOpen, setCheckoutFingerprintOpen] = useState(false);
   const pendingCheckout = useRef<{ terminalId: string; cashierId: string; receipt: Receipt; request?: ReturnType<typeof prepareCheckout>; paidRequest?: TerminalMpesaCheckout } | null>(null);
   const checkoutSubmitting = useRef(false);
   const [scannerOn, setScannerOn] = useState(true);
@@ -1541,17 +1540,13 @@ export default function App() {
     focusSearch();
   }
 
-  function completeSale() {
-    if (!terminal || !account || (!canCompleteSale && !pendingCheckout.current)) return;
-    setCheckoutFingerprintOpen(true);
-  }
-
-  async function issueInvoiceAfterAuthorization(authorize: () => Promise<string | void>) {
+  async function completeSale() {
     if (!terminal || !account || (!canCompleteSale && !pendingCheckout.current)) return;
     if (checkoutSubmitting.current) return;
     const pending = pendingCheckout.current;
     if (pending && (pending.terminalId !== terminal.uuid || pending.cashierId !== account.id)) {
-      throw new Error("The previous checkout must be confirmed by the cashier who started it.");
+      setError("The previous checkout must be confirmed by the cashier who started it.");
+      return;
     }
     setError("");
     const unavailable = !pending && cartLines.find((line) => productSaleBlockReason(line.product, line.qty - 1));
@@ -1582,7 +1577,6 @@ export default function App() {
     checkoutSubmitting.current = true;
     let sent = false;
     try {
-      const activeToken = await authorize() || sessionToken;
       const paidRequest = pending?.paidRequest || (!pending && sellingWithMpesa && validSalePreview ? {
         requestId: crypto.randomUUID(), reference: saleCode, paymentMethod: "mpesa_receipt" as const,
         approvedPaymentCents: validSalePreview.paymentCents, customerName: nextReceipt.customerName,
@@ -1592,7 +1586,7 @@ export default function App() {
       pendingCheckout.current = { terminalId: terminal.uuid, cashierId: account.id, receipt: nextReceipt, request, paidRequest };
       setStatus("Waiting for cloud confirmation…");
       sent = true;
-      const paid = paidRequest ? await terminalMpesa(terminal, activeToken, "checkout", paidRequest) : null;
+      const paid = paidRequest ? await terminalMpesa(terminal, sessionToken, "checkout", paidRequest) : null;
       const assignedReceiptNumber = paid?.number || await pushCheckout(terminal, request!);
       pendingCheckout.current = null;
       const issuedReceipt = { ...nextReceipt, number: assignedReceiptNumber,
@@ -1606,7 +1600,6 @@ export default function App() {
       setLastReceipt(issuedReceipt);
       setCart({});
       setCustomerName("");
-      setCheckoutFingerprintOpen(false);
       setStatus((paid ? "M-Pesa payment recorded for " : "Open invoice issued: ") + assignedReceiptNumber);
       refreshCatalog(terminal);
     } catch (err) {
@@ -1616,31 +1609,10 @@ export default function App() {
         ? "Checkout is awaiting confirmation. Retry the same invoice to retrieve its cloud receipt."
         : `Checkout failed: ${String(err).replace(/^Error:\s*/, "")}`;
       setError(message);
-      throw new Error(message);
     } finally {
       checkoutSubmitting.current = false;
       focusSearch();
     }
-  }
-
-  async function issueInvoiceAfterFingerprint() {
-    if (!terminal || !account) return;
-    await issueInvoiceAfterAuthorization(async () => {
-      const verification = await verifyCashierFingerprint(terminal, account, sessionToken);
-      if (verification.renewedSessionToken) {
-        setSessionToken(verification.renewedSessionToken);
-        if (verification.account) setAccount(verification.account);
-        setStatus("Cashier session renewed.");
-      }
-      return verification.renewedSessionToken;
-    });
-  }
-
-  async function issueInvoiceAfterSupervisorPin(pin: string) {
-    if (!terminal || !account) return;
-    await issueInvoiceAfterAuthorization(async () => {
-      await verifyCheckoutWithSupervisorPin(terminal, account, sessionToken, pin);
-    });
   }
 
   function resetCashierSessionUi() {
@@ -1653,7 +1625,6 @@ export default function App() {
     setCustomerName("");
     setReceipt(null);
     setLastReceipt(null);
-    setCheckoutFingerprintOpen(false);
     setExpenseOpen(false);
     setMpesaOpen(false);
     setMpesaUnreadCount(0);
@@ -2159,14 +2130,6 @@ export default function App() {
       )}
 
       {receipt && <ReceiptPreview receipt={receipt} onClose={() => setReceipt(null)} />}
-      {checkoutFingerprintOpen && account && (
-        <FingerprintCheckoutPrompt
-          cashierName={account.name}
-          onClose={() => { setCheckoutFingerprintOpen(false); focusSearch(); }}
-          onConfirm={issueInvoiceAfterFingerprint}
-          onSupervisorConfirm={issueInvoiceAfterSupervisorPin}
-        />
-      )}
       {updateModal}
       {updatePrompt && updateState === "ready" && !updateToastDismissed && (
         <UpdateReadyToast
@@ -4879,125 +4842,6 @@ function LoginScreen({
         <PreLoginUpdateControl updateState={updateState} updateVersion={updateVersion} onCheckForUpdates={onCheckForUpdates} onInstallUpdate={onInstallUpdate} />
       </LoginCard>
     </AuthShell>
-  );
-}
-
-function FingerprintCheckoutPrompt({
-  cashierName,
-  onClose,
-  onConfirm,
-  onSupervisorConfirm
-}: {
-  cashierName: string;
-  onClose: () => void;
-  onConfirm: () => Promise<void>;
-  onSupervisorConfirm: (pin: string) => Promise<void>;
-}) {
-  const [busy, setBusy] = useState(true);
-  const [message, setMessage] = useState("");
-  const [fallbackOpen, setFallbackOpen] = useState(false);
-  const [supervisorPin, setSupervisorPin] = useState("");
-  const automaticScanStarted = useRef(false);
-
-  async function scanAndConfirm() {
-    setBusy(true);
-    setMessage("");
-    try {
-      await onConfirm();
-    } catch (err) {
-      setMessage(String(err).replace(/^Error:\s*/, ""));
-      setBusy(false);
-    }
-  }
-
-  useEffect(() => {
-    if (automaticScanStarted.current) return;
-    automaticScanStarted.current = true;
-    const timer = window.setTimeout(() => {
-      void scanAndConfirm();
-    }, 150);
-    return () => window.clearTimeout(timer);
-  }, []);
-
-  async function confirmSupervisorPin() {
-    if (busy || !/^\d{4}$/.test(supervisorPin)) return;
-    setBusy(true);
-    setMessage("");
-    try {
-      await onSupervisorConfirm(supervisorPin);
-    } catch (err) {
-      setMessage(String(err).replace(/^Error:\s*/, ""));
-      setSupervisorPin("");
-      setBusy(false);
-    }
-  }
-
-  return (
-    <div className="pin-confirm-backdrop" role="presentation">
-      <section className="pin-confirm-card fingerprint-confirm-card" role="dialog" aria-modal="true" aria-labelledby="fingerprint-checkout-title">
-        <div className="pin-confirm-head">
-          <span><ShieldCheck size={18} /> Secure checkout</span>
-          <button type="button" onClick={onClose} aria-label="Cancel fingerprint confirmation"><X size={18} /></button>
-        </div>
-        {!fallbackOpen ? (
-          <>
-            <div className={"fingerprint-scan-visual" + (busy ? " scanning" : "")}>
-              <Fingerprint size={58} />
-              <i />
-            </div>
-            <h2 id="fingerprint-checkout-title">Confirm {cashierName}'s fingerprint</h2>
-          </>
-        ) : (
-          <>
-            <div className="supervisor-override-icon"><KeyRound size={34} /></div>
-            <h2 id="fingerprint-checkout-title">Supervisor emergency approval</h2>
-            <p>Use only when the fingerprint reader or cashier's finger is unavailable. This approval is recorded.</p>
-            <label className="supervisor-pin-label" htmlFor="supervisor-checkout-pin">Supervisor PIN</label>
-            <input
-              id="supervisor-checkout-pin"
-              className="supervisor-pin-input"
-              type="password"
-              inputMode="numeric"
-              autoComplete="off"
-              maxLength={4}
-              autoFocus
-              value={supervisorPin}
-              onChange={(event) => setSupervisorPin(event.target.value.replace(/\D/g, "").slice(0, 4))}
-              onKeyDown={(event) => { if (event.key === "Enter") confirmSupervisorPin(); }}
-              aria-label="Four digit supervisor emergency PIN"
-            />
-          </>
-        )}
-        {message && <div className="pin-confirm-error">{message}</div>}
-        {!fallbackOpen ? (
-          <>
-            <button className="pin-confirm-primary" type="button" disabled={busy || !message} onClick={scanAndConfirm}>
-              {busy ? <span className="spinner" /> : <Fingerprint size={22} />}
-              {busy ? "Reading fingerprint..." : "Try fingerprint again"}
-            </button>
-            <button className="supervisor-fallback-toggle" type="button" disabled={busy} onClick={() => { setFallbackOpen(true); setMessage(""); }}>
-              <KeyRound size={16} /> Scanner unavailable? Use supervisor PIN
-            </button>
-          </>
-        ) : (
-          <>
-            <button className="pin-confirm-primary" type="button" disabled={busy || !/^\d{4}$/.test(supervisorPin)} onClick={confirmSupervisorPin}>
-              {busy ? <span className="spinner" /> : <ShieldCheck size={22} />}
-              {busy ? "Verifying supervisor..." : "Approve and issue invoice"}
-            </button>
-            <button className="supervisor-fallback-toggle" type="button" disabled={busy} onClick={() => {
-              setFallbackOpen(false);
-              setSupervisorPin("");
-              setMessage("");
-              setBusy(true);
-              window.setTimeout(() => { void scanAndConfirm(); }, 150);
-            }}>
-              <Fingerprint size={16} /> Return to fingerprint
-            </button>
-          </>
-        )}
-      </section>
-    </div>
   );
 }
 
