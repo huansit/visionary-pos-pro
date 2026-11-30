@@ -6075,10 +6075,10 @@ body{overscroll-behavior:none}
 .fridge-product-options label{display:flex;gap:8px;align-items:center;min-height:30px}
 .emergency-cashier{min-height:100dvh;align-items:flex-start;padding:clamp(12px,3vw,32px);background:var(--bg)}
 .cape-register{position:relative;width:min(100%,1080px);min-width:0;display:grid;gap:16px}
-.cape-register-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;padding:16px}
+.cape-register-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:10px 12px}
 .cape-register-brand{display:flex;align-items:center;gap:12px;min-width:0}
-.cape-register-mark{display:block;flex:0 0 60px;width:60px;height:60px;border-radius:12px;background:#000;object-fit:contain}
-.cape-register-head h1{margin:0;font-size:clamp(20px,4vw,28px);line-height:1.15}
+.cape-register-mark{display:block;flex:0 0 42px;width:42px;height:42px;border-radius:12px;background:#000;object-fit:contain}
+.cape-register-head h1{margin:0;font-size:clamp(17px,3.6vw,22px);line-height:1.15}
 .cape-register-meta{margin-top:4px;font-size:13px;color:var(--muted);overflow-wrap:anywhere}
 .cape-register-actions{display:flex;gap:8px;flex-wrap:wrap}
 .emergency-cashier .cape-register-actions .btn,.emergency-cashier .cape-product-search .btn,.emergency-cashier .cape-cart-line .btn{width:auto;flex:0 0 auto}
@@ -6124,11 +6124,11 @@ body{overscroll-behavior:none}
 @keyframes cape-sale-check{0%{transform:scale(.65);opacity:0}70%{transform:scale(1.08)}100%{transform:scale(1);opacity:1}}
 @media (prefers-reduced-motion:reduce){.vpos .cape-sale-confirmation,.cape-sale-confirmation-icon{animation:none}}
 .cape-sale-feedback{margin:0;padding:10px 12px;border:1px solid var(--border);border-radius:10px}
-.cape-sales-summary{display:grid;gap:10px;padding:14px}
+.cape-sales-summary{display:grid;gap:6px;padding:10px 12px}
 .cape-sales-summary h2{font-size:17px}
 .cape-sales-totals{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
-.cape-sales-totals > div{display:grid;gap:3px;padding:8px;border-radius:8px;background:var(--surface-2)}
-.cape-sales-totals small{color:var(--muted)}
+.cape-sales-totals > div{display:grid;gap:2px;padding:5px 7px;border-radius:8px;background:var(--surface-2)}
+.cape-sales-totals small{color:var(--muted);font-size:12px}
 .cape-sales-totals strong{font-size:14px;overflow-wrap:anywhere}
 .cape-sales-list{display:grid;gap:6px;max-height:45dvh;overflow:auto}
 @media(max-width:550px){.cape-sales-totals{grid-template-columns:repeat(2,minmax(0,1fr))}}
@@ -6150,11 +6150,15 @@ body{overscroll-behavior:none}
 .cape-mpesa-alert .btn{width:auto;flex-shrink:0;padding-inline:10px}
 @media(max-width:550px){.cape-mpesa-filters{grid-template-columns:repeat(2,minmax(0,1fr))}.cape-mpesa-filters > input{grid-column:1/-1}}
 @media(max-width:680px){
-  .cape-register{grid-template-columns:minmax(0,1fr);gap:12px}
-  .cape-register-head,.cape-register-content{padding:12px}
-  .cape-register-head > .cape-register-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%}
-  .cape-register-head > .cape-register-actions .btn{width:100%;min-width:0;min-height:44px;height:auto;padding:8px;white-space:normal}
-  .cape-register-head .cape-receipts-toggle{grid-column:1/-1}
+  .cape-register{grid-template-columns:minmax(0,1fr);gap:8px}
+  .cape-register-content{padding:10px}
+  .cape-register-head > .cape-register-actions{display:grid;grid-template-columns:minmax(0,1.5fr) repeat(2,minmax(0,1fr));gap:4px;width:100%}
+  .cape-register-head > .cape-register-actions .btn{width:100%;min-width:0;min-height:44px;height:auto;padding:4px;font-size:12px;white-space:normal;line-height:1.2;text-align:center}
+  .cape-register-head > .cape-register-actions .btn svg{display:none}
+  .cape-service h2{font-size:14px;margin-bottom:5px}
+  .cape-service-options .btn{min-height:44px;font-size:14px}
+  .cape-register .emergency-products{max-height:clamp(170px,43dvh,420px)}
+  .cape-register .emergency-products .btn{padding-inline:10px}
   .cape-sales-grid{grid-template-columns:minmax(0,1fr)}
   .cape-register .emergency-products .btn > span{min-width:0;overflow-wrap:anywhere}
 }
@@ -7755,8 +7759,9 @@ function EmergencyCashier() {
     return product ? [{ productId, qty, name: product.name, priceCents: price(product) }] : [];
   });
   const total = lines.reduce((sum, line) => sum + line.qty * (line.priceCents || 0), 0);
-  const matches = products.filter((product) => [product.name, product.sku, product.barcode, ...(product.barcodes || [])]
-    .some((value) => String(value || "").toLowerCase().includes(query.trim().toLowerCase()))).slice(0, 40);
+  const productSearch = query.trim().toLowerCase();
+  const matches = productSearch ? products.filter((product) => [product.name, product.sku, product.barcode, ...(product.barcodes || [])]
+    .some((value) => String(value || "").toLowerCase().includes(productSearch))).slice(0, 40) : [];
   const requestKey = (id) => "visionpos:emergency-checkout:" + id;
   const describe = (error) => ({
     emergency_access_unavailable: "Cape Town Cashier access is off, expired, or unavailable for this account.",
@@ -7971,7 +7976,6 @@ function EmergencyCashier() {
       </header>
       {message && <p className="panel cape-sale-feedback" role="alert">{message}</p>}
 
-      <CapeTownCashierSales token={token} latestReceipt={receipt?.number} businessDays={catalog?.businessDays} />
       {newMpesa.latest && <div className="panel cape-sale-feedback cape-mpesa-alert">
         <div><span role="status">New M-Pesa payment · {fmt(newMpesa.latest.amountCents, newMpesa.latest.currency || "KES")}</span>{" "}
           <MpesaReference key={newMpesa.latest.id} value={newMpesa.latest.referenceMasked} /></div>
@@ -7996,10 +8000,10 @@ function EmergencyCashier() {
               value={query} onChange={(event) => setQuery(event.target.value)} />
               <button type="button" className="btn btn-ghost" onClick={() => setScanner(true)}><Camera /> Scan</button>
             </div>
-            <div className="emergency-products">
+            {productSearch && (matches.length ? <div className="emergency-products">
               {matches.map((p) => <button key={p.id} type="button" className="btn btn-ghost" disabled={!price(p) || p.stockQty <= (cart[p.id] || 0)}
                 onClick={() => add(p)}><span>{p.name}</span><span>{fmt(price(p) || 0, "KES")} · {p.stockQty} in stock</span></button>)}
-            </div>
+            </div> : <p className="sub" role="status">No matching products.</p>)}
             </div>
             <div className="cape-cart">
             <h2>Current sale</h2>
@@ -8039,6 +8043,7 @@ function EmergencyCashier() {
         }}>Stop checking</button>}
         {!pending && !catalog && <p>Refresh stock to reopen the sales screen.</p>}
       </form>
+      <CapeTownCashierSales token={token} latestReceipt={receipt?.number} businessDays={catalog?.businessDays} />
     </div>
     {receipt && <CapeTownSaleConfirmation key={receipt.number} receipt={receipt} />}
     {scanner && <CameraBarcodeScanner onClose={() => setScanner(false)} onScan={(barcode) => {
