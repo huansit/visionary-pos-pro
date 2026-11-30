@@ -6123,6 +6123,8 @@ body{overscroll-behavior:none}
 @keyframes cape-sale-arrive{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:translateY(0)}}
 @keyframes cape-sale-check{0%{transform:scale(.65);opacity:0}70%{transform:scale(1.08)}100%{transform:scale(1);opacity:1}}
 @media (prefers-reduced-motion:reduce){.vpos .cape-sale-confirmation,.cape-sale-confirmation-icon{animation:none}}
+.cape-used-code{display:flex;align-items:center;gap:6px;margin:0;padding:8px;border-radius:8px;background:#fee7e7;color:#9b1925;font-weight:700}
+.cape-used-code svg{flex-shrink:0}
 .cape-sale-feedback{margin:0;padding:10px 12px;border:1px solid var(--border);border-radius:10px}
 .cape-sales-summary{display:grid;gap:6px;padding:10px 12px}
 .cape-sales-summary h2{font-size:17px}
@@ -7698,7 +7700,8 @@ function updateCapeCashierSession(key, value) {
 function EmergencyCashier() {
   const [loginPin, setLoginPin] = useState("");
   const [mpesaOpen, setMpesaOpen] = useState(false);
-  const [newMpesa, setNewMpesa] = useState({ count: 0, latest: null });
+  const [newMpesa, setNewMpesa] = useState([]);
+  const allocatedAlertIds = useRef(new Set());
   const [initialSession] = useState(() => readCapeCashierSession(CAPE_CASHIER_SESSION_KEY));
   const savedSession = useRef(initialSession);
   const [restoring, setRestoring] = useState(Boolean(initialSession?.sessionToken));
@@ -7715,13 +7718,12 @@ function EmergencyCashier() {
       if (document.hidden || loading) return;
       loading = true;
       try {
-        const receipts = await fetchCapeTownMpesaReceipts(token, { status: "received", limit: "50" });
+        const { receipts } = await fetchCapeTownMpesaReceipts(token, { status: "received", limit: "50" });
         if (stopped) return;
-        const incoming = receipts.filter((row) => !seen.has(row.id));
+        const incoming = receipts.filter((row) => !seen.has(row.id) && !allocatedAlertIds.current.has(row.id) && row.allocatedCents === 0);
+        const used = new Set(receipts.filter((row) => row.allocatedCents > 0).map((row) => row.id));
         receipts.forEach((row) => seen.add(row.id));
-        if (initialized && incoming.length) {
-          setNewMpesa((current) => ({ count: current.count + incoming.length, latest: incoming[0] }));
-        }
+        if (initialized) setNewMpesa((current) => [...incoming, ...current.filter((row) => !used.has(row.id))]);
         initialized = true;
       } catch (_) {
         // A later poll retries without treating a failed request as a new baseline.
@@ -7744,6 +7746,8 @@ function EmergencyCashier() {
   const [payment, setPayment] = useState("invoice");
   const [mpesaReference, setMpesaReference] = useState("");
   const [receiptPreview, setReceiptPreview] = useState(null);
+  const [lastAllocatedReceipt, setLastAllocatedReceipt] = useState("");
+  const latestMpesa = newMpesa[0];
   const [paymentWaiting, setPaymentWaiting] = useState(false);
   const [receipt, setReceipt] = useState(null);
   const [message, setMessage] = useState("");
@@ -7772,7 +7776,8 @@ function EmergencyCashier() {
     emergency_stock_changed: "Available stock changed. Review your cart and try again.",
     emergency_price_changed: "The price changed or is below cost. Review the current prices before retrying.",
     emergency_mpesa_pending: "Waiting for a verified M-Pesa payment. The sale will finish automatically when it matches.",
-    emergency_mpesa_mismatch: "That M-Pesa receipt is unavailable, already used, or has a different amount.",
+    emergency_mpesa_amount_changed: "Review the M-Pesa payment and remaining balance, then try again.",
+    emergency_mpesa_mismatch: "That M-Pesa receipt is unavailable or has a different amount.",
     emergency_mpesa_ambiguous: "More than one receipt matches those four characters and the sale amount. Ask an admin to clear the invoice using the full receipt.",
     emergency_mpesa_prompt_failed: "M-Pesa reported that the request failed. Check receipts before sending another prompt.",
     emergency_mpesa_prompt_setup: "Kopo Kopo rejected the Cape Town till or merchant setup. Ask an admin to check STK Push access.",
@@ -7797,16 +7802,19 @@ function EmergencyCashier() {
   };
   useEffect(() => {
     setReceiptPreview(null);
-    if (!token || pending || payment !== "mpesa_receipt" || mpesaReference.length !== 4 || total <= 0) return;
+    if (!token || pending || payment !== "mpesa_receipt" || mpesaReference.length !== 4) return;
     let cancelled = false;
     api("receipt-preview", token, { reference: mpesaReference, totalCents: total })
       .then((result) => {
-        if (!cancelled) setReceiptPreview({ reference: mpesaReference, total, name: result.customerName });
+        if (!cancelled) setReceiptPreview({ reference: mpesaReference, total, name: result.customerName, paymentCents: result.paymentCents });
       })
-      .catch(() => {});
+      .catch((error) => {
+        if (!cancelled && error.message === "emergency_mpesa_used") setReceiptPreview({ reference: mpesaReference, total, used: true });
+      });
     return () => { cancelled = true; };
   }, [token, pending, payment, mpesaReference, total]);
   const payer = receiptPreview?.reference === mpesaReference && receiptPreview.total === total ? receiptPreview : null;
+  const partialPayment = payment === "mpesa_receipt" && payer?.paymentCents > 0 && payer.paymentCents < total;
   const loadCatalog = async (sessionToken = token) => {
     const result = await api("catalog", sessionToken);
     setCatalog(result);
@@ -7883,7 +7891,8 @@ function EmergencyCashier() {
     if (requestInFlight.current || (!pending && (!lines.length || lines.length !== Object.keys(cart).length || (payment === "invoice" && !customer.trim())))) return;
     const body = pending || { requestId: crypto.randomUUID(), serviceType: service, paymentMethod: payment,
       customerName: payment === "invoice" ? customer.trim() : "Walk-in",
-      ...(payment === "mpesa_receipt" ? { reference: mpesaReference.trim().toUpperCase() } : {}),
+      ...(payment === "mpesa_receipt" ? { reference: mpesaReference.trim().toUpperCase(),
+        ...(payer?.paymentCents ? { approvedPaymentCents: payer.paymentCents } : {}) } : {}),
       items: lines.map(({ productId, qty, priceCents }) => ({ productId, qty, priceCents })) };
     requestInFlight.current = true;
     setBusy(true);
@@ -7894,6 +7903,11 @@ function EmergencyCashier() {
       sessionStorage.setItem(requestKey(account.id), JSON.stringify(body));
       const saved = await api("checkout", token, body);
       updateCapeCashierSession(requestKey(account.id) + ":draft", { service, payment });
+      if (saved.transactionId) {
+        allocatedAlertIds.current.add(saved.transactionId);
+        setNewMpesa((current) => current.filter((row) => row.id !== saved.transactionId));
+        setLastAllocatedReceipt(saved.transactionId);
+      }
       setReceipt({ ...saved, paymentMethod: body.paymentMethod });
       setCart({});
       setCustomer("");
@@ -7904,14 +7918,18 @@ function EmergencyCashier() {
       await loadCatalog().catch(() => setCatalog(null));
     } catch (error) {
       setPaymentWaiting(error.message === "emergency_mpesa_pending");
+      if (error.message === "emergency_mpesa_used") {
+        setMpesaReference(body.reference || "");
+        setPayment("mpesa_receipt");
+      }
       if (["emergency_stock_changed", "emergency_price_changed", "emergency_sale_invalid", "takeaway_cashier_not_enabled",
-        "emergency_access_unavailable", "emergency_request_conflict", "emergency_mpesa_mismatch", "emergency_mpesa_ambiguous",
+        "emergency_access_unavailable", "emergency_request_conflict", "emergency_mpesa_mismatch", "emergency_mpesa_amount_changed", "emergency_mpesa_used", "emergency_mpesa_ambiguous",
         "emergency_mpesa_unavailable"].includes(error.message) || error.message.startsWith("emergency_mpesa_prompt_")) {
         sessionStorage.removeItem(requestKey(account.id));
         setPending(null);
-        await loadCatalog().catch(() => setCatalog(null));
+        if (error.message !== "emergency_mpesa_used") await loadCatalog().catch(() => setCatalog(null));
       }
-      setMessage(describe(error));
+      setMessage(error.message === "emergency_mpesa_used" ? "" : describe(error));
     } finally { requestInFlight.current = false; setBusy(false); }
   };
   useEffect(() => { retrySale.current = submit; });
@@ -7968,23 +7986,23 @@ function EmergencyCashier() {
         <div className="cape-register-actions">
         <button type="button" className="btn btn-ghost cape-receipts-toggle" aria-expanded={mpesaOpen} onClick={() => {
           setMpesaOpen((open) => !open);
-          setNewMpesa({ count: 0, latest: null });
-        }}>M-Pesa receipts {newMpesa.count > 0 && <span className="cape-mpesa-badge">{newMpesa.count} new</span>}</button>
+          setNewMpesa([]);
+        }}>M-Pesa receipts {newMpesa.length > 0 && <span className="cape-mpesa-badge">{newMpesa.length} new</span>}</button>
         {!pending && <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => loadCatalog().then(() => setMessage("")).catch((error) => setMessage(describe(error)))}><RefreshCw /> Refresh stock</button>}
         <button type="button" className="btn btn-ghost" disabled={busy} onClick={signOut}><LogOut /> Sign out</button>
         </div>
       </header>
       {message && <p className="panel cape-sale-feedback" role="alert">{message}</p>}
 
-      {newMpesa.latest && <div className="panel cape-sale-feedback cape-mpesa-alert">
-        <div><span role="status">New M-Pesa payment · {fmt(newMpesa.latest.amountCents, newMpesa.latest.currency || "KES")}</span>{" "}
-          <MpesaReference key={newMpesa.latest.id} value={newMpesa.latest.referenceMasked} /></div>
+      {latestMpesa && <div className="panel cape-sale-feedback cape-mpesa-alert">
+        <div><span role="status">New M-Pesa payment · {fmt(latestMpesa.amountCents, latestMpesa.currency || "KES")}</span>{" "}
+          <MpesaReference key={latestMpesa.id} value={latestMpesa.referenceMasked} /></div>
         <button type="button" className="btn xs btn-ghost" onClick={() => {
           setMpesaOpen(true);
-          setNewMpesa({ count: 0, latest: null });
+          setNewMpesa([]);
         }}>View</button>
       </div>}
-      {mpesaOpen && <CapeTownMpesaReceipts token={token} businessDays={catalog?.businessDays} dayClosedAt={catalog?.dayClosedAt} />}
+      {mpesaOpen && <CapeTownMpesaReceipts token={token} lastAllocatedReceipt={lastAllocatedReceipt} businessDays={catalog?.businessDays} dayClosedAt={catalog?.dayClosedAt} />}
       <form className="panel emergency-fields cape-register-content" onSubmit={submit}>
         {pending ? <p>{pending.paymentMethod.startsWith("mpesa_") ? "Checking for a matching M-Pesa payment." : "Retry the pending sale to check whether the server saved it."}</p> : catalog && <>
           {catalog.takeaway && <section className="cape-service" aria-labelledby="cape-service-title">
@@ -8026,9 +8044,11 @@ function EmergencyCashier() {
             {payment === "mpesa_receipt" && <label>Customer paid via till · Last 4 receipt characters<input className="input" required
               pattern="[A-Za-z0-9]{4}" maxLength={4} autoCapitalize="characters" value={mpesaReference}
               onChange={(event) => setMpesaReference(event.target.value.replace(/[^a-z0-9]/gi, "").toUpperCase())} /></label>}
-            {payment === "mpesa_receipt" && payer && <p role="status">{payer.name ? "Customer · " + payer.name : "The receipt has no payer name."}</p>}
-            <button className={"btn cape-checkout-submit " + (payment === "invoice" ? "save" : "sell")} disabled={busy || !lines.length || (payment === "invoice" ? !customer.trim() : mpesaReference.length !== 4)}>{busy ? "Checking sale…" :
-              (payment === "mpesa_receipt" ? "Verify and sell" : "Save") + " · " + fmt(total, "KES")}</button>
+            {payment === "mpesa_receipt" && payer && !payer.used && <p role="status">{payer.name ? "Customer · " + payer.name : "The receipt has no payer name."}</p>}
+            {payment === "mpesa_receipt" && payer?.used && <p className="cape-used-code" role="alert"><X size={20} aria-hidden="true" /> Used code. This receipt has already been applied.</p>}
+            {partialPayment && <p role="status">M-Pesa payment {fmt(payer.paymentCents, "KES")} · {fmt(total - payer.paymentCents, "KES")} due</p>}
+            <button className={"btn cape-checkout-submit " + (payment === "invoice" ? "save" : "sell")} disabled={busy || !lines.length || (payment === "invoice" ? !customer.trim() : mpesaReference.length !== 4 || payer?.used)}>{busy ? "Checking sale…" :
+              partialPayment ? "Apply partial payment" : (payment === "mpesa_receipt" ? "Verify and sell" : "Save") + " · " + fmt(total, "KES")}</button>
             </div>
           </div>}
         </>}
@@ -8067,7 +8087,8 @@ function CapeTownSaleConfirmation({ receipt }) {
   if (!visible) return null;
   if (paid) return <div className="cape-sale-success" role="status">
     <span className="cape-sale-success-tick" aria-hidden="true"><Check size={60} strokeWidth={3} /></span>
-    <strong>Sale complete · {fmt(receipt.totalCents, "KES")}</strong>
+    <strong>{receipt.paidCents < receipt.totalCents ? "Part payment received" : "Sale complete"} · {fmt(receipt.paidCents, "KES")}</strong>
+    {receipt.paidCents < receipt.totalCents && <strong>{fmt(receipt.totalCents - receipt.paidCents, "KES")} due</strong>}
   </div>;
   return <aside className="cape-sale-confirmation" aria-label="Checkout confirmation">
     <span className="cape-sale-confirmation-icon" aria-hidden="true"><Check size={24} strokeWidth={3} /></span>
@@ -8139,12 +8160,13 @@ function CapeTownCashierSales({ token, latestReceipt, businessDays }) {
   const [view, setView] = useState("");
   const [businessDay, setBusinessDay] = useState("all");
   const [refresh, setRefresh] = useState(0);
+  const [offset, setOffset] = useState(0);
   const [error, setError] = useState("");
   useEffect(() => {
     let cancelled = false;
     const load = async () => {
       try {
-        const response = await syncFetch(syncConfig().apiBaseUrl + "/api/sync/emergency-cashier/sales?" + new URLSearchParams({ businessDay }), {
+        const response = await syncFetch(syncConfig().apiBaseUrl + "/api/sync/emergency-cashier/sales?" + new URLSearchParams({ businessDay, offset }), {
           headers: { "X-Session-Token": token }, cache: "no-store",
         });
         if (!response.ok) throw new Error(response.status === 401 || response.status === 403
@@ -8156,13 +8178,23 @@ function CapeTownCashierSales({ token, latestReceipt, businessDays }) {
       }
     };
     void load();
-    return () => { cancelled = true; };
-  }, [token, latestReceipt, refresh, businessDay]);
+    const refreshVisible = () => { if (!document.hidden) void load(); };
+    const timer = window.setInterval(refreshVisible, 20_000);
+    document.addEventListener("visibilitychange", refreshVisible);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refreshVisible);
+    };
+  }, [token, latestReceipt, refresh, businessDay, offset]);
   const toggle = (next) => {
+    setOffset(0);
     setView(view === next ? "" : next);
     if (view !== next) setRefresh((value) => value + 1);
   };
   const totals = data?.totals;
+  const resultCount = view === "debts" ? totals?.debtCount : data?.invoiceCount;
+  const pageSize = data?.pageSize || 50;
   const entries = view === "debts" ? data?.debts : data?.invoices;
   return <section className="panel cape-sales-summary" aria-labelledby="cape-sales-summary-title">
     <div className="emergency-toolbar cape-register-actions">
@@ -8178,11 +8210,12 @@ function CapeTownCashierSales({ token, latestReceipt, businessDays }) {
       </div>
       <div className="cape-register-meta">{totals.count} sales · Dine in {fmt(totals.dineInCents, "KES")} · Take away {fmt(totals.takeawayCents, "KES")}</div>
       <div className="cape-register-actions">
-        <button type="button" className="btn xs btn-ghost" aria-expanded={view === "invoices"} onClick={() => toggle("invoices")}>Recent invoices</button>
+        <button type="button" className="btn xs btn-ghost" aria-expanded={view === "invoices"} onClick={() => toggle("invoices")}>Invoices</button>
         <button type="button" className="btn xs btn-ghost" aria-expanded={view === "debts"} onClick={() => toggle("debts")}>Debts ({totals.debtCount})</button>
       </div>
       {view === "invoices" && <CapeTownBusinessDayFilter businessDays={businessDays} value={businessDay} onChange={(day) => {
         setData((current) => current && { ...current, invoices: null });
+        setOffset(0);
         setBusinessDay(day);
       }} />}
       {view && (entries?.length ? <div className="cape-sales-list" aria-label={view === "debts" ? "Recent debts" : "Recent invoices"}>
@@ -8198,6 +8231,12 @@ function CapeTownCashierSales({ token, latestReceipt, businessDays }) {
           </div>
         </div>)}
       </div> : <p>{view === "debts" ? "No outstanding debts." : entries ? "No invoices found." : "Loading invoices…"}</p>)}
+      {view && (offset > 0 || resultCount > pageSize) && <div className="cape-register-actions" aria-label="Invoice pages">
+        <button type="button" className="btn xs btn-ghost" disabled={offset === 0}
+          onClick={() => setOffset((value) => Math.max(0, value - pageSize))}>Previous</button>
+        <button type="button" className="btn xs btn-ghost" disabled={offset + pageSize >= resultCount}
+          onClick={() => setOffset((value) => value + pageSize)}>Next</button>
+      </div>}
     </> : <p role="status">Loading sales…</p>}
   </section>;
 }
@@ -8209,11 +8248,13 @@ async function fetchCapeTownMpesaReceipts(token, filters) {
   if (!response.ok) throw new Error(response.status === 401 || response.status === 403
     ? "Cashier access has ended. Sign in again after access is enabled." : "Could not refresh M-Pesa receipts.");
   const data = await response.json();
-  return (data.transactions || []).filter((row) => row.providerVerified && row.purpose !== "stock_funding");
+  return { receipts: (data.transactions || []).filter((row) => row.providerVerified && row.purpose !== "stock_funding"), page: data.page };
 }
 
-function CapeTownMpesaReceipts({ token, businessDays, dayClosedAt }) {
+function CapeTownMpesaReceipts({ token, businessDays, dayClosedAt, lastAllocatedReceipt }) {
   const [receipts, setReceipts] = useState(null);
+  const [page, setPage] = useState(null);
+  const [offset, setOffset] = useState(0);
   const [error, setError] = useState("");
   const [refresh, setRefresh] = useState(0);
   const [search, setSearch] = useState("");
@@ -8231,11 +8272,12 @@ function CapeTownMpesaReceipts({ token, businessDays, dayClosedAt }) {
       try {
         const rollingDays = businessDay === "last-24h" ? 1 : businessDay === "last-7d" ? 7 : 0;
         const start = rollingDays ? Date.now() - rollingDays * 864e5 : from ? from + 1 : 0;
-        const data = await fetchCapeTownMpesaReceipts(token, { search: search.trim(), status,
+        const data = await fetchCapeTownMpesaReceipts(token, { search: search.trim(), status, offset,
           ...(start ? { from: new Date(start).toISOString() } : {}),
           ...(to ? { to: new Date(to).toISOString() } : {}) });
         if (!cancelled) {
-          setReceipts(data);
+          setReceipts(data.receipts);
+          setPage(data.page);
           setError("");
         }
       } catch (err) {
@@ -8254,7 +8296,7 @@ function CapeTownMpesaReceipts({ token, businessDays, dayClosedAt }) {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", load);
     };
-  }, [token, refresh, search, status, businessDay, from, to]);
+  }, [token, refresh, search, status, businessDay, from, to, lastAllocatedReceipt, offset]);
   return <section className="panel cape-mpesa" aria-labelledby="cape-mpesa-title">
     <div className="emergency-toolbar cape-register-actions">
       <h2 id="cape-mpesa-title">M-Pesa receipts</h2>
@@ -8262,13 +8304,13 @@ function CapeTownMpesaReceipts({ token, businessDays, dayClosedAt }) {
     </div>
     <div className="cape-mpesa-filters">
       <input className="input" aria-label="Search M-Pesa receipts" placeholder="Search payer or last 4 characters"
-        maxLength={80} value={search} onChange={(event) => { setReceipts(null); setSearch(event.target.value); }} />
-      <select className="select" aria-label="Receipt status" value={status} onChange={(event) => { setReceipts(null); setStatus(event.target.value); }}>
+        maxLength={80} value={search} onChange={(event) => { setReceipts(null); setOffset(0); setSearch(event.target.value); }} />
+      <select className="select" aria-label="Receipt status" value={status} onChange={(event) => { setReceipts(null); setOffset(0); setStatus(event.target.value); }}>
         <option value="all">All statuses</option><option value="available">Available</option><option value="partial">Partially allocated</option>
         <option value="allocated">Allocated</option><option value="reversed">Reversed</option>
       </select>
       <CapeTownBusinessDayFilter businessDays={businessDays} value={businessDay} includeDateRanges
-        onChange={(day) => { setReceipts(null); setBusinessDay(day); }} />
+        onChange={(day) => { setReceipts(null); setOffset(0); setBusinessDay(day); }} />
     </div>
     {error ? <p role="alert">{error}</p> : !receipts ? <p role="status">Loading receipts…</p> : !receipts.length
       ? <p>No matching receipts.</p> : <div className="cape-mpesa-list">
@@ -8283,6 +8325,14 @@ function CapeTownMpesaReceipts({ token, businessDays, dayClosedAt }) {
           </div>;
         })}
       </div>}
+    {!error && page && (offset > 0 || page.total > page.limit) && <div className="cape-register-actions" aria-label="Receipt pages">
+      <button type="button" className="btn xs btn-ghost" disabled={!receipts || offset === 0} onClick={() => {
+        setReceipts(null); setOffset(Math.max(0, offset - page.limit));
+      }}>Previous</button>
+      <button type="button" className="btn xs btn-ghost" disabled={!receipts || offset + page.limit >= page.total} onClick={() => {
+        setReceipts(null); setOffset(offset + page.limit);
+      }}>Next</button>
+    </div>}
   </section>;
 }
 

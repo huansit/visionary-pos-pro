@@ -4095,12 +4095,15 @@ test("emergency browser checkout requires active access and saves a sale once", 
   await call("post", "checkout").send(mpesaSale).expect(409)
     .expect(({ body }) => assert.equal(body.error, "emergency_mpesa_ambiguous"));
   await pool.query("DELETE FROM kopokopo_transactions WHERE id = 'cape-duplicate-suffix'");
-  await call("post", "receipt-preview").send({ reference: "E128", totalCents: 2000 }).expect(200).expect({ customerName: "Till Payer" });
+  await call("post", "receipt-preview").send({ reference: "E128", totalCents: 2000 }).expect(200).expect({ customerName: "Till Payer", paymentCents: 2000 });
   const { body: mpesaReceipt } = await call("post", "checkout").send(mpesaSale).expect(200);
   assert.equal(mpesaReceipt.paidCents, 2000);
+  assert.equal(mpesaReceipt.transactionId, "cape-payment-test");
+  await call("post", "receipt-preview").send({ reference: "E128", totalCents: 1000 }).expect(409)
+    .expect(({ body }) => assert.equal(body.error, "emergency_mpesa_used"));
   await call("post", "checkout").send(mpesaSale).expect(200).expect(mpesaReceipt);
   await call("post", "checkout").send({ ...mpesaSale, requestId: "448bd379-e516-4253-b0f0-d5ac75138dd5" }).expect(409)
-    .expect(({ body }) => assert.equal(body.error, "emergency_mpesa_mismatch"));
+    .expect(({ body }) => assert.equal(body.error, "emergency_mpesa_used"));
   const promptSale = { ...body, requestId: "a00bcaa1-107f-4c78-8697-ea4edd296092", paymentMethod: "mpesa_prompt" };
   await call("post", "mpesa-prompt").send({ ...promptSale, phoneNumber: "0712345678" }).expect(410)
     .expect(({ body }) => assert.equal(body.error, "emergency_mpesa_unavailable"));
@@ -4159,8 +4162,32 @@ test("emergency browser checkout requires active access and saves a sale once", 
   await call("get", "sales").query({ businessDay: closeId }).expect(200).expect(({ body }) => {
     assert.deepEqual(body.invoices.map((invoice) => invoice.id), ["cape-sales-debt"]);
   });
+  await call("get", "sales").query({ offset: 1 }).expect(200).expect(({ body }) => {
+    assert.equal(body.invoiceCount, 4);
+    assert.equal(body.invoices.length, 3);
+  });
   await call("get", "sales").query({ businessDay: "current" }).expect(200).expect(({ body }) => {
     assert.equal(body.invoices.length, 3);
+  });
+  await pool.query(
+    `INSERT INTO kopokopo_transactions
+      (id, webhook_event_id, reference, reference_last4, amount_cents, currency, status, branch_id)
+     VALUES ('cape-partial-payment', 'cape-partial-event', 'CAPEPA1234', '1234', 500, 'KES', 'Received', $1)`, [branchId]
+  );
+  await withAdminSession(request(app).post("/api/sync/push")).send({ events: [{
+    id: "cape-partial-stock", type: "stockMovement", branchId, payload: { productId, branchId, qty: 2 },
+  }] }).expect(200);
+  const partialSale = { ...mpesaSale, reference: "1234", requestId: "4f99bbed-9e56-4135-bde9-d95671141438" };
+  await call("post", "checkout").send(partialSale).expect(409)
+    .expect(({ body }) => assert.equal(body.error, "emergency_mpesa_amount_changed"));
+  const approvedPartial = { ...partialSale, approvedPaymentCents: 500 };
+  const { body: partialReceipt } = await call("post", "checkout").send(approvedPartial).expect(200);
+  assert.equal(partialReceipt.paidCents, 500);
+  await call("post", "checkout").send(approvedPartial).expect(200).expect(partialReceipt);
+  await call("get", "sales").expect(200).expect(({ body }) => {
+    const invoice = body.invoices.find((entry) => entry.number === partialReceipt.number);
+    assert.equal(invoice.status, "Partly paid");
+    assert.equal(invoice.outstandingCents, 1500);
   });
   await request(app).get("/api/sync/pull").set("X-Session-Token", login.sessionToken).expect(401);
   await withAdminSession(request(app).post("/api/sync/emergency-cashier/access"))
