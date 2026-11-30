@@ -3356,10 +3356,12 @@ function stockCountLocationTotal({ fridgeQty, shelvesQty }) {
 
 function PhysicalCountInput({ item, disabled, productName, inputRef, onSave, onNext }) {
   const [draft, setDraft] = useState({});
+  const [fridgeRequested, setFridgeRequested] = useState(false);
   const fridge = useRef(null);
   const shelves = useRef(null);
   const locations = stockCountLocations(item);
   const displayed = { ...locations, ...draft };
+  const showFridge = fridgeRequested || displayed.fridgeQty != null;
   const total = stockCountLocationTotal(displayed);
   const advance = () => {
     fridge.current?.blur();
@@ -3368,7 +3370,7 @@ function PhysicalCountInput({ item, disabled, productName, inputRef, onSave, onN
   };
   const field = (key, label, ref, next) => <label className="physical-count-location">
     <span>{label}</span>
-    <input ref={(node) => { ref.current = node; if (key === "fridgeQty") inputRef?.(node); }}
+    <input ref={(node) => { ref.current = node; if (key === "shelvesQty") inputRef?.(node); }}
       className="input" disabled={disabled} inputMode="numeric" enterKeyHint="next"
       aria-label={label + " count for " + productName} value={displayed[key] ?? ""}
       onChange={(event) => {
@@ -3387,9 +3389,12 @@ function PhysicalCountInput({ item, disabled, productName, inputRef, onSave, onN
       }} />
   </label>;
   return <div className="physical-count-entry physical-count-split">
-    {field("fridgeQty", "Fridge", fridge, () => shelves.current?.focus())}
-    {field("shelvesQty", "Shelves", shelves, advance)}
-    <strong className="physical-count-total" aria-label={"Total count for " + productName}>Total {total ?? "—"}</strong>
+    {field("shelvesQty", "Shelves", shelves, () => showFridge ? fridge.current?.focus() : advance())}
+    {showFridge && field("fridgeQty", "Fridge", fridge, advance)}
+    {showFridge && <strong className="physical-count-total" aria-label={"Total count for " + productName}>Total {total ?? "—"}</strong>}
+    {!showFridge && !disabled && <button type="button" className="btn xs btn-ghost"
+      aria-label={"Add fridge count for " + productName}
+      onClick={() => setFridgeRequested(true)}>+ Fridge</button>}
     {!disabled && <button type="button" className="btn sm btn-ghost physical-count-next"
       aria-label={"Save count for " + productName + " and go to next product"}
       onPointerDown={(event) => { if ([fridge.current, shelves.current].includes(document.activeElement)) event.preventDefault(); }}
