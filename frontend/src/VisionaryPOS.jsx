@@ -3593,6 +3593,7 @@ function cameraScannerError(error) {
   return "The camera could not start. You can still type the barcode or use a paired scanner.";
 }
 let barcodeAudioContext = null;
+const SCANNER_CAMERA_KEY = "visionpos:android-barcode-camera";
 const secondaryRearCameraPattern = /(ultra\s*-?\s*wide|ultrawide|macro|depth|telephoto|tele\b|auxiliary|infrared)/i;
 
 function isAndroidCameraDevice() {
@@ -3604,10 +3605,25 @@ function rearCameraScore(label = "") {
   let score = 0;
   if (/(back|rear|environment)/i.test(normalized)) score += 80;
   if (/(main|primary)/i.test(normalized)) score += 30;
+  if (/^camera\s+0\b.*(?:back|rear|environment)/i.test(normalized)) score += 20;
   if (/\bwide\b/i.test(normalized) && !/ultra/i.test(normalized)) score += 10;
   if (/(front|user|selfie)/i.test(normalized)) score -= 300;
   if (secondaryRearCameraPattern.test(normalized)) score -= 140;
   return score;
+}
+
+let scannerCameraOpening = Promise.resolve();
+
+function queueScannerCamera(deviceId, isDisposed) {
+  const opening = scannerCameraOpening.then(async () => {
+    if (isDisposed()) return null;
+    const stream = await openAutomaticRearCamera(deviceId);
+    if (!isDisposed()) return stream;
+    stream.getTracks().forEach((track) => track.stop());
+    return null;
+  });
+  scannerCameraOpening = opening.catch(() => {});
+  return opening;
 }
 
 async function openAutomaticRearCamera(deviceId = "") {
@@ -3620,55 +3636,39 @@ async function openAutomaticRearCamera(deviceId = "") {
   if (deviceId) {
     return navigator.mediaDevices.getUserMedia({ audio: false, video: { ...baseVideo, deviceId: { exact: deviceId } } });
   }
-  let stream;
-  try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      audio: false,
-      video: { ...baseVideo, facingMode: { exact: "environment" } },
-    });
-  } catch (error) {
-    const name = String(error?.name || "");
-    if (!["OverconstrainedError", "ConstraintNotSatisfiedError", "NotFoundError", "DevicesNotFoundError", "TypeError"].includes(name)) throw error;
-    stream = await navigator.mediaDevices.getUserMedia({
-      audio: false,
-      video: { ...baseVideo, facingMode: { ideal: "environment" } },
-    });
-  }
-
-  if (!isAndroidCameraDevice() || !navigator.mediaDevices?.enumerateDevices) return stream;
-  try {
-    const currentTrack = stream.getVideoTracks()[0];
-    const currentSettings = currentTrack?.getSettings?.() || {};
-    const currentLabel = String(currentTrack?.label || "");
-    const cameras = (await navigator.mediaDevices.enumerateDevices())
-      .filter((device) => device.kind === "videoinput" && device.deviceId)
-      .map((device, index) => ({
-        deviceId: device.deviceId,
-        groupId: device.groupId,
-        label: device.label,
-        index,
-        score: rearCameraScore(device.label),
-      }))
-      .sort((a, b) => b.score - a.score || a.index - b.index);
-    const bestCamera = cameras.find((camera) => camera.score > 0);
-    const currentDevice = cameras.find((device) => device.deviceId === currentSettings.deviceId)
-      || cameras.find((device) => device.label && device.label === currentLabel);
-    const currentScore = currentDevice?.score ?? rearCameraScore(currentLabel);
-    const shouldSwitch = bestCamera
-      && bestCamera.deviceId !== currentSettings.deviceId
-      && (bestCamera.score > currentScore || secondaryRearCameraPattern.test(currentLabel) || /(front|user|selfie)/i.test(currentLabel));
-    if (shouldSwitch) {
-      stream.getTracks().forEach((track) => track.stop());
-      try {
-        return await openAutomaticRearCamera(bestCamera.deviceId);
-      } catch (_) {
-        return navigator.mediaDevices.getUserMedia({ audio: false, video: { ...baseVideo, facingMode: { ideal: "environment" } } });
+  const openRearCamera = async () => {
+    const profiles = [
+      { ...baseVideo, facingMode: { exact: "environment" } },
+      { facingMode: { ideal: "environment" } },
+      true,
+    ];
+    const retryableErrors = ["OverconstrainedError", "ConstraintNotSatisfiedError", "NotFoundError",
+      "DevicesNotFoundError", "NotReadableError", "TrackStartError", "AbortError", "TypeError"];
+    for (const video of profiles) {
+      try { return await navigator.mediaDevices.getUserMedia({ audio: false, video }); }
+      catch (error) {
+        if (video === true || !retryableErrors.includes(error?.name)) throw error;
       }
     }
-  } catch (_) {
-    // The facing-mode stream is still valid when a browser hides device labels or rejects device switching.
+  };
+
+  const stream = await openRearCamera();
+  if (!isAndroidCameraDevice() || !navigator.mediaDevices.enumerateDevices) return stream;
+
+  const cameras = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+  const track = stream.getVideoTracks()[0];
+  const currentId = track?.getSettings?.()?.deviceId;
+  const currentLabel = track?.label || "";
+  const best = cameras.filter((camera) => camera.kind === "videoinput" && camera.deviceId)
+    .sort((a, b) => rearCameraScore(b.label) - rearCameraScore(a.label))[0];
+  if (!best || best.deviceId === currentId || rearCameraScore(best.label) <= rearCameraScore(currentLabel)) return stream;
+
+  stream.getTracks().forEach((cameraTrack) => cameraTrack.stop());
+  try { return await openAutomaticRearCamera(best.deviceId); }
+  catch (_) {
+    // At this point the original track is stopped. Return only a newly opened stream.
+    return openRearCamera();
   }
-  return stream;
 }
 
 function cameraTrackCapabilities(track) {
@@ -3769,7 +3769,17 @@ function CameraBarcodeScanner({ onClose, onScan, continuous = false, eyebrow = "
   const onScanRef = useRef(onScan);
   useLayoutEffect(() => { prepareBarcodeSuccessTone(); }, []);
   const [attempt, setAttempt] = useState(0);
-  const [cameraId, setCameraId] = useState("");
+  const [cameraId, setCameraId] = useState(() => {
+    try { return isAndroidCameraDevice() ? localStorage.getItem(SCANNER_CAMERA_KEY) || "" : ""; }
+    catch (_) { return ""; }
+  });
+  const chooseCamera = (id) => {
+    setCameraId(id);
+    try {
+      if (id) localStorage.setItem(SCANNER_CAMERA_KEY, id);
+      else localStorage.removeItem(SCANNER_CAMERA_KEY);
+    } catch (_) {}
+  };
   const [cameraOptions, setCameraOptions] = useState([]);
   const [cameraReady, setCameraReady] = useState(false);
   const cameraAdjustment = useRef(false);
@@ -3821,7 +3831,8 @@ function CameraBarcodeScanner({ onClose, onScan, continuous = false, eyebrow = "
         return;
       }
       try {
-        const stream = await openAutomaticRearCamera(cameraId);
+        const stream = await queueScannerCamera(cameraId, () => disposed);
+        if (!stream) return;
         if (disposed || !videoRef.current) {
           stream.getTracks().forEach((track) => track.stop());
           return;
@@ -3831,6 +3842,18 @@ function CameraBarcodeScanner({ onClose, onScan, continuous = false, eyebrow = "
         video.srcObject = stream;
         await video.play();
         const videoTrack = stream.getVideoTracks()[0];
+        if (disposed) return;
+        const cameraEnded = () => {
+          if (disposed || streamRef.current !== stream) return;
+          stopCamera();
+          setCameraReady(false);
+          setError("Camera disconnected. Tap Try again to reconnect.");
+        };
+        if (!videoTrack || videoTrack.readyState === "ended") {
+          cameraEnded();
+          return;
+        }
+        videoTrack.addEventListener("ended", cameraEnded, { once: true });
         const videoCapabilities = cameraTrackCapabilities(videoTrack);
         try { if (videoTrack) videoTrack.contentHint = "detail"; } catch (_) {}
         await applyCameraAutofocus(videoTrack, videoCapabilities);
@@ -3849,7 +3872,7 @@ function CameraBarcodeScanner({ onClose, onScan, continuous = false, eyebrow = "
         }
 
         const handleDecode = (result, _scanError, activeControls) => {
-          if (disposed) return false;
+          if (disposed || streamRef.current !== stream) return false;
           if (!result) {
             const scanState = scanStateRef.current;
             if (continuous && !scanState.armed && Date.now() - scanState.lastDetectedAt > 700) {
@@ -4014,7 +4037,7 @@ function CameraBarcodeScanner({ onClose, onScan, continuous = false, eyebrow = "
         let controls = null;
         try { controls = await startNativeScanner(); } catch (_) {}
         if (!controls) controls = await startZxingScanner();
-        if (disposed) {
+        if (disposed || streamRef.current !== stream) {
           controls.stop();
           return;
         }
@@ -4035,6 +4058,10 @@ function CameraBarcodeScanner({ onClose, onScan, continuous = false, eyebrow = "
       } catch (cameraError) {
         if (disposed) return;
         stopCamera();
+        if (cameraId && ["OverconstrainedError", "ConstraintNotSatisfiedError", "NotFoundError", "DevicesNotFoundError"].includes(cameraError?.name)) {
+          chooseCamera("");
+          return;
+        }
         setStatus("");
         setError(cameraScannerError(cameraError));
       }
@@ -4093,14 +4120,20 @@ function CameraBarcodeScanner({ onClose, onScan, continuous = false, eyebrow = "
         <div className="camera-status" aria-live="polite">{error ? "" : status}</div>
         {detailMode && !error && <div className="camera-status">Center the label and hold steady. If glass reflects the light, turn the flashlight off and tilt the phone slightly.</div>}
         <div className="camera-actions">
-          {cameraOptions.length > 1 && <select className="select" aria-label="Scanner camera" value={cameraId} onChange={(event) => setCameraId(event.target.value)}>
+          {(cameraOptions.length > 1 || cameraId) && <select className="select camera-selector" aria-label="Scanner camera" value={cameraId} onChange={(event) => chooseCamera(event.target.value)}>
             <option value="">Automatic rear camera</option>
             {cameraOptions.map((camera) => <option key={camera.id} value={camera.id}>{camera.label}</option>)}
           </select>}
           {cameraReady && isAndroidCameraDevice() && <button type="button" className="btn btn-ghost" onClick={refocus}>Refocus</button>}
-          {!error && <button type="button" className={"btn " + (detailMode ? "btn-primary" : "btn-ghost")} aria-pressed={detailMode} onClick={toggleDetailMode}><Search /> Small or reflective label</button>}
-          <button type="button" className="btn btn-ghost" onClick={onClose}>{continuous ? "Done" : "Cancel"}</button>
-          {!error && <button type="button" className={"btn " + (torchOn ? "btn-primary" : "btn-ghost")} onClick={toggleTorch} disabled={!torchAvailable} title={torchAvailable ? "Toggle the rear-camera flashlight" : "Flashlight control is unavailable on this camera"}><Zap /> {torchAvailable ? (torchOn ? "Flash off" : "Flashlight") : "Flash unavailable"}</button>}
+          {!error && <button type="button" className={"btn camera-icon-action " + (detailMode ? "btn-primary" : "btn-ghost")}
+            aria-label="Small or reflective barcode mode" title="Small or reflective barcode mode" aria-pressed={detailMode} onClick={toggleDetailMode}>
+            <Search aria-hidden="true" />
+          </button>}
+          {!error && <button type="button" className={"btn camera-icon-action " + (torchOn ? "btn-primary" : "btn-ghost")}
+            aria-label="Flashlight" aria-pressed={torchOn} onClick={toggleTorch} disabled={!torchAvailable}
+            title={torchAvailable ? "Flashlight" : "Flashlight unavailable"}>
+            <Zap aria-hidden="true" />
+          </button>}
           {error && <button type="button" className="btn btn-primary" onClick={() => setAttempt((value) => value + 1)}><RefreshCw /> Try again</button>}
         </div>
       </div>
@@ -5326,8 +5359,11 @@ body{overscroll-behavior:none}
 .camera-error svg{width:22px;height:22px;flex:0 0 auto;color:var(--warn)}
 .camera-status{min-height:38px;padding:11px 2px 4px;color:var(--muted);font-size:13px;line-height:1.45}
 .camera-status.error{color:var(--danger)}
-.camera-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:10px}
+.camera-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-top:10px}
+.camera-actions .camera-selector{flex:1 0 100%;width:100%;min-width:0;font-size:16px}
 .camera-actions .btn{width:auto;min-width:112px}
+.camera-actions .btn.camera-icon-action{width:44px;min-width:44px;height:44px;padding:0;justify-content:center}
+.camera-icon-action svg{width:20px;height:20px}
 .barcode-input-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center}
 .fp-reader-preview{position:relative;min-height:224px;margin-top:14px;border:1px solid color-mix(in srgb,var(--accent) 65%,var(--border));border-radius:12px;background:color-mix(in srgb,var(--accent) 5%,var(--bg));display:grid;place-items:center;overflow:hidden}
 .fp-reader-preview img{display:block;width:100%;height:224px;object-fit:contain;background:#f4f7f8}
