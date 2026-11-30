@@ -4144,7 +4144,7 @@ test("emergency browser checkout requires active access and saves a sale once", 
   });
   const voidRequest = { invoiceId: "inv-emergency-" + mpesaSale.requestId, reason: "Wrong order" };
   await call("post", "void-request").send({ ...voidRequest, invoiceId: "cape-sales-other-cashier" }).expect(404);
-  await call("post", "void-request").send(voidRequest).expect(201);
+  const { body: createdVoidRequest } = await call("post", "void-request").send(voidRequest).expect(201);
   await call("post", "void-request").send(voidRequest).expect(409)
     .expect(({ body }) => assert.equal(body.error, "void_request_already_pending"));
   await call("get", "sales").expect(200).expect(({ body }) => {
@@ -4203,8 +4203,8 @@ test("emergency browser checkout requires active access and saves a sale once", 
   });
   await pool.query(
     `INSERT INTO kopokopo_transactions
-      (id, webhook_event_id, reference, reference_last4, amount_cents, currency, status, branch_id)
-     VALUES ('cape-invoice-balance', 'cape-invoice-balance-event', 'CAPEBAB456', 'B456', 1500, 'KES', 'Received', $1)`, [branchId]
+      (id, webhook_event_id, reference, reference_last4, amount_cents, currency, status, branch_id, payer_name)
+     VALUES ('cape-invoice-balance', 'cape-invoice-balance-event', 'CAPEBAB456', 'B456', 1500, 'KES', 'Received', $1, 'Verified Payer')`, [branchId]
   );
   const invoicePayment = { invoiceId: "inv-emergency-" + partialSale.requestId, reference: "B456",
     requestId: "9c023b87-8d34-4898-a870-1818f146b79d", expectedBalanceCents: 1500, approvedPaymentCents: 1500 };
@@ -4219,6 +4219,7 @@ test("emergency browser checkout requires active access and saves a sale once", 
     const invoice = body.invoices.find((entry) => entry.id === invoicePayment.invoiceId);
     assert.equal(invoice.status, "Paid");
     assert.equal(invoice.outstandingCents, 0);
+    assert.equal(invoice.customerName, "Verified Payer");
   });
   // The active business day crosses midnight, so both terminal and web sales
   // after the last close must be included even when their calendar dates differ.
@@ -4237,6 +4238,21 @@ test("emergency browser checkout requires active access and saves a sale once", 
       .reduce((total, entry) => total + entry.totalCents, 0));
     assert.equal(body.totals.salesCents, body.invoices.reduce((total, entry) => total + entry.totalCents, 0));
   });
+  await pool.query("UPDATE kopokopo_transactions SET origination_time = $1 WHERE id = $2",
+    [new Date(Date.now() - 48 * 60 * 60_000), "cape-payment-test"]);
+  await call("post", "receipt-preview").send({ reference: "E128", totalCents: 2000 }).expect(409)
+    .expect(({ body }) => assert.equal(body.error, "emergency_mpesa_pending"));
+  const approveWebVoid = { id: "cape-web-void-approved", type: "invoiceVoidDecision", branchId,
+    payload: { ...voidRequest, requestId: createdVoidRequest.id, decision: "approved" } };
+  await withAdminSession(request(app).post("/api/sync/push")).send({ events: [approveWebVoid] }).expect(200)
+    .expect(({ body }) => assert.ok(body.accepted.includes(approveWebVoid.id)));
+  await call("post", "receipt-preview").send({ reference: "E128", totalCents: 2000 })
+    .expect(200).expect({ customerName: "Till Payer", paymentCents: 2000 });
+  const reusedSale = { ...mpesaSale, requestId: "ab9b8155-5b39-47c9-9edf-43e563882012" };
+  await call("post", "checkout").send(reusedSale).expect(200)
+    .expect(({ body }) => assert.equal(body.transactionId, "cape-payment-test"));
+  await call("post", "receipt-preview").send({ reference: "E128", totalCents: 2000 }).expect(409)
+    .expect(({ body }) => assert.equal(body.error, "emergency_mpesa_used"));
   await request(app).get("/api/sync/pull").set("X-Session-Token", login.sessionToken).expect(401);
   await withAdminSession(request(app).post("/api/sync/emergency-cashier/access"))
     .send({ cashierIds: [], minutes: 0 }).expect(200);

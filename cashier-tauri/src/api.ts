@@ -1286,6 +1286,7 @@ export async function pullCatalog(
   const productIdsByKey = new Map<string, string[]>();
   const baseStockByKey = new Map<string, number>();
   const invoiceRecords = new Map<string, Invoice>();
+  const invoicePayerNames = new Map<string, string>();
   const invoiceNotes = new Map<string, { note: string; ts: number }>();
   const invoiceVoidRequests = new Map<string, { id: string; reason: string; ts: number }>();
   const invoiceVoidDecisions = new Map<string, { requestId: string; decision: "approved" | "rejected"; reason: string; ts: number }>();
@@ -1397,6 +1398,11 @@ export async function pullCatalog(
       if (Number.isFinite(closedAt) && closedAt > 0) {
         dayClosedAt = Math.max(dayClosedAt || 0, closedAt);
       }
+    }
+    if (item.type === "invoiceSettlement") {
+      const invoiceId = String(item.payload?.invoiceId || "");
+      const name = String(item.payload?.verifiedPayerName || "").trim();
+      if (invoiceId && name) invoicePayerNames.set(invoiceId, name);
     }
     if (item.type === "invoiceNote") {
       const payload = item.payload || {};
@@ -1583,6 +1589,7 @@ export async function pullCatalog(
       const voidRequestStatus: Invoice["voidRequestStatus"] = voidDecision?.decision || (voidRequest ? "pending" : undefined);
       const hydratedInvoice = {
         ...invoice,
+        customerName: invoicePayerNames.get(invoice.id) || invoice.customerName,
         note: notePatch ? notePatch.note : invoice.note,
         paidCents: Math.max(invoice.paidCents, paidByInvoice.get(invoice.id) || 0),
         voidRequestId: voidRequest?.id,

@@ -2348,6 +2348,7 @@ function mergeSyncEvents(data, events) {
           const fullyPaid = paidCents >= Number(invoice.totalCents || 0) && Number(invoice.totalCents || 0) > 0;
           return {
             ...invoice,
+            customerName: settlement.verifiedPayerName || invoice.customerName,
             paidCents,
             status: fullyPaid ? "paid" : (settlement.status || invoice.status),
             carriedOver: fullyPaid ? false : invoice.carriedOver,
@@ -6087,9 +6088,11 @@ body{overscroll-behavior:none}
 .cape-service h2,.cape-cart h2{font-size:17px;margin:0 0 10px}
 .cape-service-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .cape-service-options .btn{height:auto;min-height:60px;font-size:16px;white-space:normal}
-.cape-service-options .dine{background:#e5f4ec;color:#174833;border-color:#a4ccba}
-.cape-service-options .takeaway{background:#fff1e5;color:#75370e;border-color:#e1b794}
-.cape-service-options .btn[aria-pressed=true]{outline:2px solid currentColor;outline-offset:-3px}
+.cape-service-options .dine{background:#e8f0ff;color:#183e80;border-color:#b4c9f4}
+.cape-service-options .takeaway{background:#f1e9ff;color:#5a2b91;border-color:#d7baf3}
+.cape-service-options .dine[aria-pressed=true]{background:#244e9b;color:#fff;border-color:#244e9b}
+.cape-service-options .takeaway[aria-pressed=true]{background:#713dad;color:#fff;border-color:#713dad}
+.cape-service-options .btn[aria-pressed=true]{outline:2px solid currentColor;outline-offset:-5px}
 .cape-checkout-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .cape-checkout-options .btn{display:grid;place-content:center;gap:3px;min-height:64px;height:auto;padding:8px;text-align:center}
 .cape-checkout-options strong{font-size:17px}
@@ -8252,7 +8255,7 @@ function CapeTownInvoicePayment({ invoice, token, api, onPaid, onRefresh }) {
         {busy ? "Applying…" : retry.current ? "Retry" : "Confirm"}
       </button>
     </div>
-    {match && <p role="status">{fmt(match.paymentCents, "KES")} received · {fmt(balance - match.paymentCents, "KES")} remaining</p>}
+    {match && <p role="status">{match.customerName && <strong>{match.customerName} · </strong>}{fmt(match.paymentCents, "KES")} received · {fmt(balance - match.paymentCents, "KES")} remaining</p>}
     {message && <p role="alert" className={message === "Used code" ? "cape-used-code" : undefined}>
       {message === "Used code" && <X size={18} aria-hidden="true" />} {message}
     </p>}

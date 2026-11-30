@@ -640,8 +640,9 @@ router.get("/emergency-cashier/sales", requireCapeTownCashierAccess, async (req,
         if (invoice.serviceType === "takeaway") totals.takeawayCents += totalCents;
         else if (invoice.serviceType === "dine_in") totals.dineInCents += totalCents;
       }
+      const verifiedName = ledger.findLast(({ type, payload }) => type === "invoiceSettlement" && payload.verifiedPayerName)?.payload.verifiedPayerName;
       const entry = {
-        id: row.id, number: invoice.number || invoice.receiptNo || row.id, customerName: invoice.customerName || "Walk-in",
+        id: row.id, number: invoice.number || invoice.receiptNo || row.id, customerName: verifiedName || invoice.customerName || "Walk-in",
         ts, serviceType: invoice.serviceType, totalCents, paidCents, outstandingCents,
         voidRequestPending: Boolean(voidState.pending),
         status: voided ? "Voided" : writtenOff ? "Write off" : outstandingCents === 0 ? "Paid" : isDebt ? "Debt" : paidCents > 0 ? "Partly paid" : "Unpaid",
@@ -790,7 +791,10 @@ async function capeTownMpesaTransaction(client, account, requestId, method, refe
   }
   const isSuffix = method === "mpesa_receipt" && reference.length === 4;
   const condition = transactionId ? "id = $1" : isSuffix
-    ? "reference_last4 = $1 AND COALESCE(origination_time, created_at) >= $2"
+    ? `reference_last4 = $1 AND (
+        COALESCE(origination_time, created_at) >= $2 OR
+        (updated_at >= $2 AND id IN (SELECT transaction_id FROM kopokopo_allocations WHERE status = 'released'))
+      )`
     : "UPPER(reference) = $1";
   const params = isSuffix ? [reference, new Date(Date.now() - 24 * 60 * 60_000)] : [transactionId || reference];
   const { rows } = await client.query(
@@ -952,9 +956,11 @@ router.post("/emergency-cashier/invoice-payment", requireCapeTownCashierAccess, 
       await recordCapeTownPayment(client, { invoiceId, branchId, paymentId, batchKey, ts,
         transactionId: transaction.id, paidCents: amount, account: req.account });
       const receipt = { number: invoice.number || invoice.receiptNo || invoiceId, totalCents, paidCents: paidCents + amount, transactionId: transaction.id };
+      const verifiedPayerName = transaction.payer_name?.trim().slice(0, 120);
       const resultId = paymentId + "-result";
       const cursor = await insertAppendOnlyEvent(client, { id: resultId, branchId, clientTs: ts,
         payload: { id: resultId, invoiceId, branchId, paidCents: receipt.paidCents,
+          ...(verifiedPayerName ? { verifiedPayerName } : {}),
           cashierId: req.account.id, fingerprint, result: receipt, ts },
       }, "invoiceSettlement", null, serverNow());
       return { ...receipt, cursor };
@@ -2378,7 +2384,11 @@ async function processInvoiceVoidEvent(client, ev, type, req, deviceId, ts) {
   const acceptedTs = await insertAppendOnlyEvent(client, decisionEvent, type, deviceId, ts);
 
   if (decision === "approved") {
-    if (request.payload?.requiresMpesaPaymentRelease) {
+    const paidCents = Math.max(
+      centsFromPayload(invoice.payload, ["paidCents"], ["paid"], 0),
+      await invoicePaymentTotal(client, invoiceId)
+    );
+    if (request.payload?.requiresMpesaPaymentRelease || paidCents > 0) {
       await releaseKopokopoInvoicePayments(client, {
         invoiceId,
         branchId: invoiceBranchId,
