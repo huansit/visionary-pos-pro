@@ -6073,8 +6073,33 @@ body{overscroll-behavior:none}
 .fridge-product-picker > .input{margin-top:8px;width:min(100%,340px)}
 .fridge-product-options{display:grid;gap:6px;max-height:180px;overflow:auto;margin-top:8px}
 .fridge-product-options label{display:flex;gap:8px;align-items:center;min-height:30px}
-.emergency-cashier{min-height:100dvh;padding:14px;background:var(--bg)}
-.emergency-cashier > .panel{max-width:680px;margin:0 auto}
+.emergency-cashier{min-height:100dvh;align-items:flex-start;padding:clamp(12px,3vw,32px);background:var(--bg)}
+.cape-register{position:relative;width:min(100%,1080px);min-width:0;display:grid;gap:16px}
+.cape-register-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;padding:16px}
+.cape-register-brand{display:flex;align-items:center;gap:12px;min-width:0}
+.cape-register-mark{display:block;flex:0 0 60px;width:60px;height:60px;border-radius:12px;background:#000;object-fit:contain}
+.cape-register-head h1{margin:0;font-size:clamp(20px,4vw,28px);line-height:1.15}
+.cape-register-meta{margin-top:4px;font-size:13px;color:var(--muted);overflow-wrap:anywhere}
+.cape-register-actions{display:flex;gap:8px;flex-wrap:wrap}
+.emergency-cashier .cape-register-actions .btn,.emergency-cashier .cape-product-search .btn,.emergency-cashier .cape-cart-line .btn{width:auto;flex:0 0 auto}
+.cape-register-content{padding:16px}
+.cape-service h2,.cape-cart h2{font-size:17px;margin:0 0 10px}
+.cape-service-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.cape-service-options .btn{height:auto;min-height:60px;font-size:16px;white-space:normal}
+.cape-service-options .dine{background:#e5f4ec;color:#174833;border-color:#a4ccba}
+.cape-service-options .takeaway{background:#fff1e5;color:#75370e;border-color:#e1b794}
+.cape-service-options .btn[aria-pressed=true]{outline:2px solid currentColor;outline-offset:-3px}
+.cape-sales-grid{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:16px}
+.cape-cart{display:grid;align-content:start;gap:10px;border:1px solid var(--border);border-radius:14px;padding:12px}
+.cape-cart h2{margin:0}
+.cape-cart-line{border-bottom:1px solid var(--border);padding-bottom:6px}
+.cape-product-search{margin-bottom:8px}
+.cape-product-search .input{flex:1 1 0}
+.cape-register-actions .btn,.cape-product-search .btn{padding-inline:12px}
+.cape-register .emergency-products .btn{gap:8px}
+.cape-register .emergency-products .btn span:last-child{flex:0 1 auto}
+.cape-sale-feedback{margin:0;padding:10px 12px;border:1px solid var(--border);border-radius:10px}
+@media(max-width:680px){.cape-sales-grid{grid-template-columns:1fr}.cape-register-head,.cape-register-content{padding:12px}}
 .emergency-access{padding:16px;margin:10px 0}
 .emergency-access summary{font-weight:700;cursor:pointer;margin-bottom:8px}
 .emergency-access .expbtns{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
@@ -6090,7 +6115,7 @@ body{overscroll-behavior:none}
 .cape-login-brand,.cape-login-stage{display:flex;align-items:center;justify-content:center;padding:clamp(20px,5vw,64px)}
 .cape-login-stage{border-left:1px solid #283548;background:#0c1525aa}
 .cape-login-brand strong{display:block;font-size:clamp(36px,6vw,78px);letter-spacing:-.055em;line-height:1}
-.cape-login-mark{display:grid;place-items:center;width:56px;height:56px;border-radius:17px;margin-bottom:17px;background:linear-gradient(135deg,#77b8ff,#51e0ba);color:#0c1a2a;font-size:34px;font-weight:900}
+.cape-login-mark{display:block;width:clamp(144px,23vw,260px);height:auto;aspect-ratio:1;border-radius:17px;margin-bottom:17px;background:#000;object-fit:contain}
 .cape-login-brand p,.cape-login-card p{color:#a7b6cc;margin:8px 0 0}
 .cape-login-card{width:min(100%,460px);padding:clamp(20px,4vw,36px);border:1px solid #35435a;border-radius:22px;background:#141f33;box-shadow:0 20px 60px #05091366}
 .cape-login-card h1{margin:6px 0 0;font-size:clamp(25px,4vw,34px);letter-spacing:-.04em}
@@ -6102,7 +6127,7 @@ body{overscroll-behavior:none}
 .cape-login-input input{width:100%;min-width:0;min-height:46px;border:0;outline:0;background:transparent;color:#f8fafc;font:inherit;font-size:16px}
 .cape-login-form .btn{min-height:48px;justify-content:center;background:#83c4ff;color:#0b1828;font-weight:800}
 .cape-login-form [role=alert]{color:#ffc0c1;margin:0}
-@media(max-width:680px){.cape-login{grid-template-columns:1fr;align-content:start}.cape-login-brand{justify-content:flex-start;padding-bottom:12px}.cape-login-brand strong{font-size:34px}.cape-login-mark{height:40px;width:40px;font-size:24px;margin-bottom:8px}.cape-login-brand p{display:none}.cape-login-stage{border:0;background:none;padding-top:8px}}
+@media(max-width:680px){.cape-login{grid-template-columns:1fr;align-content:start}.cape-login-brand{padding-bottom:12px}.cape-login-mark{width:128px;margin-bottom:0}.cape-login-stage{border:0;background:none;padding-top:8px}}
 @media(max-width:640px){
   .mobile-count-list{overflow:visible;border:0}
   .mobile-count-list :is(.tbl,.table){display:block;min-width:0;width:100%}
@@ -7695,8 +7720,7 @@ function EmergencyCashier() {
   };
   if (!account) return <main className="vpos cape-login"><style>{css}</style>
     <div className="cape-login-brand"><div>
-      <span className="cape-login-mark" aria-hidden="true">V</span>
-      <strong>VisionPOS</strong><p>Cape Town</p>
+      <img className="cape-login-mark" src={import.meta.env.BASE_URL + "cape-town-lounge.png"} alt="Cape Town Lounge" />
     </div></div>
     <div className="cape-login-stage">
       <section className="cape-login-card" aria-labelledby="cape-login-title">
@@ -7717,25 +7741,35 @@ function EmergencyCashier() {
     </div>
   </main>;
   return <main className="vpos emergency-cashier"><style>{css}</style>
-    <div className="panel emergency-access">
-      <h1>Cape Town Cashier</h1>
-      {account && <div className="emergency-toolbar">
-        <span>{account.name} · {catalog?.branchName || "Cape Town"}{catalog ? " · Until " + dt(catalog.expiresAt) : ""}</span>
+    <div className="cape-register">
+      <header className="panel cape-register-head">
+        <div className="cape-register-brand">
+          <img className="cape-register-mark" src={import.meta.env.BASE_URL + "cape-town-lounge.png"} alt="Cape Town Lounge" />
+          <div><h1>Cape Town Cashier</h1>
+            <div className="cape-register-meta">{account.name}{catalog ? " · Access until " + dt(catalog.expiresAt) : ""}</div></div>
+        </div>
+        <div className="cape-register-actions">
+        {!pending && <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => loadCatalog().then(() => setMessage("")).catch((error) => setMessage(describe(error)))}><RefreshCw /> Refresh stock</button>}
         <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => {
           setBusy(true);
           void authApi("/api/auth/logout", { sessionToken: token }).catch(() => {}).finally(() => window.location.reload());
-        }}>Sign out</button>
-      </div>}
-      {message && <p role="alert">{message}</p>}
-      {receipt && <p role="status"><b>{receipt.number}</b> · {fmt(receipt.totalCents, "KES")} · {receipt.paidCents ? "Cash paid" : "Unpaid invoice"}</p>}
-      <form className="emergency-fields" onSubmit={submit}>
+        }}><LogOut /> Sign out</button>
+        </div>
+      </header>
+      {message && <p className="panel cape-sale-feedback" role="alert">{message}</p>}
+      {receipt && <p className="panel cape-sale-feedback" role="status"><b>{receipt.number}</b> · {fmt(receipt.totalCents, "KES")} · {receipt.paidCents ? "Cash paid" : "Unpaid invoice"}</p>}
+      <form className="panel emergency-fields cape-register-content" onSubmit={submit}>
         {pending ? <p>Retry the pending sale to check whether the server saved it.</p> : catalog && <>
-          {catalog.takeaway && <label>Service<select className="select" value={service} disabled={lines.length > 0 || busy}
-            onChange={(event) => setService(event.target.value)} required>
-            <option value="">Choose service</option><option value="dine_in">Dine in</option><option value="takeaway">Take away</option>
-          </select></label>}
-          {service && <>
-            <div className="emergency-toolbar"><input className="input" aria-label="Find product" placeholder="Search name, SKU, or barcode"
+          {catalog.takeaway && <section className="cape-service" aria-labelledby="cape-service-title">
+            <h2 id="cape-service-title">Choose service</h2>
+            <div className="cape-service-options">
+              <button type="button" className="btn dine" aria-pressed={service === "dine_in"} disabled={lines.length > 0 || busy} onClick={() => setService("dine_in")}>Dine in</button>
+              <button type="button" className="btn takeaway" aria-pressed={service === "takeaway"} disabled={lines.length > 0 || busy} onClick={() => setService("takeaway")}>Take away</button>
+            </div>
+          </section>}
+          {service && <div className="cape-sales-grid">
+            <div>
+            <div className="emergency-toolbar cape-product-search"><input className="input" aria-label="Find product" placeholder="Search name, SKU, or barcode"
               value={query} onChange={(event) => setQuery(event.target.value)} />
               <button type="button" className="btn btn-ghost" onClick={() => setScanner(true)}><Camera /> Scan</button>
             </div>
@@ -7743,7 +7777,11 @@ function EmergencyCashier() {
               {matches.map((p) => <button key={p.id} type="button" className="btn btn-ghost" disabled={!price(p) || p.stockQty <= (cart[p.id] || 0)}
                 onClick={() => add(p)}><span>{p.name}</span><span>{fmt(price(p) || 0, "KES")} · {p.stockQty} in stock</span></button>)}
             </div>
-            {lines.map((line) => <div className="emergency-toolbar" key={line.productId}>
+            </div>
+            <div className="cape-cart">
+            <h2>Current sale</h2>
+            {!Object.keys(cart).length && <span className="sub">Add a product to start the sale.</span>}
+            {lines.map((line) => <div className="emergency-toolbar cape-cart-line" key={line.productId}>
               <span>{line.name} × {line.qty}</span><button type="button" className="btn xs btn-ghost" aria-label={"Remove one " + line.name}
                 onClick={() => setCart((current) => {
                   const next = { ...current };
@@ -7757,12 +7795,14 @@ function EmergencyCashier() {
             <label>Payment<select className="select" value={payment} onChange={(event) => setPayment(event.target.value)}>
               <option value="cash">Cash received</option><option value="invoice">Unpaid invoice</option>
             </select></label>
-          </>}
+            <button className="btn btn-primary" disabled={busy || !lines.length}>{busy ? "Checking sale…" : "Save sale · " + fmt(total, "KES")}</button>
+            </div>
+          </div>}
         </>}
-        {(pending || catalog) && <button className="btn btn-primary" disabled={busy || (!pending && (!service || !lines.length))}>
-          {busy ? "Checking sale…" : pending ? "Retry pending sale" : "Save sale · " + fmt(total, "KES")}
+        {pending && <button className="btn btn-primary" disabled={busy}>
+          {busy ? "Checking sale…" : "Retry pending sale"}
         </button>}
-        {!pending && <button type="button" className="btn btn-ghost" onClick={() => loadCatalog().then(() => setMessage("")).catch((error) => setMessage(describe(error)))}>Refresh stock</button>}
+        {!pending && !catalog && <p>Refresh stock to reopen the sales screen.</p>}
       </form>
     </div>
     {scanner && <CameraBarcodeScanner onClose={() => setScanner(false)} onScan={(barcode) => {
