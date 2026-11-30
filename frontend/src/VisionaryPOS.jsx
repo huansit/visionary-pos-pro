@@ -3608,13 +3608,16 @@ function rearCameraScore(label = "") {
   return score;
 }
 
-async function openAutomaticRearCamera() {
+async function openAutomaticRearCamera(deviceId = "") {
   const baseVideo = {
     width: { ideal: 1920 },
     height: { ideal: 1080 },
     aspectRatio: { ideal: 16 / 9 },
     frameRate: { ideal: 30 },
   };
+  if (deviceId) {
+    return navigator.mediaDevices.getUserMedia({ audio: false, video: { ...baseVideo, deviceId: { exact: deviceId } } });
+  }
   let stream;
   try {
     stream = await navigator.mediaDevices.getUserMedia({
@@ -3645,7 +3648,7 @@ async function openAutomaticRearCamera() {
         score: rearCameraScore(device.label),
       }))
       .sort((a, b) => b.score - a.score || a.index - b.index);
-    const bestCamera = cameras[0];
+    const bestCamera = cameras.find((camera) => camera.score > 0);
     const currentDevice = cameras.find((device) => device.deviceId === currentSettings.deviceId)
       || cameras.find((device) => device.label && device.label === currentLabel);
     const currentScore = currentDevice?.score ?? rearCameraScore(currentLabel);
@@ -3653,12 +3656,12 @@ async function openAutomaticRearCamera() {
       && bestCamera.deviceId !== currentSettings.deviceId
       && (bestCamera.score > currentScore || secondaryRearCameraPattern.test(currentLabel) || /(front|user|selfie)/i.test(currentLabel));
     if (shouldSwitch) {
-      const replacement = await navigator.mediaDevices.getUserMedia({
-        audio: false,
-        video: { ...baseVideo, deviceId: { exact: bestCamera.deviceId } },
-      });
       stream.getTracks().forEach((track) => track.stop());
-      stream = replacement;
+      try {
+        return await openAutomaticRearCamera(bestCamera.deviceId);
+      } catch (_) {
+        return navigator.mediaDevices.getUserMedia({ audio: false, video: { ...baseVideo, facingMode: { ideal: "environment" } } });
+      }
     }
   } catch (_) {
     // The facing-mode stream is still valid when a browser hides device labels or rejects device switching.
@@ -3675,51 +3678,37 @@ function cameraSupportedConstraints() {
 }
 
 function cameraTorchSupported(capabilities) {
-  if (capabilities?.torch === true) return true;
+  if (typeof capabilities?.torch === "boolean") return capabilities.torch;
+  if (Array.isArray(capabilities?.torch)) return capabilities.torch.includes(true);
   return isAndroidCameraDevice() && cameraSupportedConstraints().torch === true;
+}
+
+async function applyCameraSetting(track, key, value) {
+  const { advanced = [], ...base } = track.getConstraints?.() || {};
+  delete base[key];
+  const retained = advanced.map(({ [key]: _previous, ...settings }) => settings)
+    .filter((settings) => Object.keys(settings).length);
+  await track.applyConstraints({ ...base, advanced: [...retained, { [key]: value }] });
+  const reported = track.getSettings?.()[key];
+  return reported === undefined || reported === value;
 }
 
 async function applyCameraAutofocus(track, capabilities = cameraTrackCapabilities(track)) {
   if (!track?.applyConstraints) return "";
   const focusModes = Array.isArray(capabilities?.focusMode) ? capabilities.focusMode : [];
-  const focusMode = focusModes.includes("continuous")
-    ? "continuous"
-    : (focusModes.includes("single-shot") ? "single-shot" : "");
-  if (focusMode) {
-    await track.applyConstraints({ advanced: [{ focusMode }] });
-    return focusMode;
-  }
-  if (!isAndroidCameraDevice() || cameraSupportedConstraints().focusMode !== true) return "";
-  for (const androidFocusMode of ["continuous", "single-shot"]) {
+  const canProbe = !focusModes.length && isAndroidCameraDevice() && cameraSupportedConstraints().focusMode === true;
+  for (const mode of ["continuous", "single-shot"]) {
+    if (!canProbe && !focusModes.includes(mode)) continue;
     try {
-      await track.applyConstraints({ advanced: [{ focusMode: androidFocusMode }] });
-      return androidFocusMode;
+      if (await applyCameraSetting(track, "focusMode", mode)) return mode;
     } catch (_) {}
   }
   return "";
 }
 
-async function applyAndroidCameraTuning(track, capabilities = cameraTrackCapabilities(track)) {
-  const focusMode = await applyCameraAutofocus(track, capabilities).catch(() => "");
-  const zoom = capabilities?.zoom;
-  if (track?.applyConstraints && zoom && Number.isFinite(Number(zoom.min)) && Number.isFinite(Number(zoom.max)) && Number(zoom.max) > Number(zoom.min)) {
-    const minimum = Number(zoom.min);
-    const maximum = Number(zoom.max);
-    const target = Math.min(maximum, Math.max(minimum, Math.min(1.35, minimum + ((maximum - minimum) * 0.12))));
-    if (target > minimum) await track.applyConstraints({ advanced: [{ zoom: target }] }).catch(() => {});
-  }
-  return focusMode;
-}
-
 async function applyCameraTorch(track, enabled, capabilities = cameraTrackCapabilities(track)) {
   if (!track?.applyConstraints || !cameraTorchSupported(capabilities)) throw new Error("torch_unavailable");
-  const torchConstraint = isAndroidCameraDevice()
-    // Several Android browsers reject the entire request when fillLightMode is
-    // included even though torch itself is supported.
-    ? { torch: Boolean(enabled) }
-    : { fillLightMode: enabled ? "flash" : "off", torch: Boolean(enabled) };
-  await track.applyConstraints({ advanced: [torchConstraint] });
-  await applyCameraAutofocus(track, capabilities).catch(() => {});
+  if (!await applyCameraSetting(track, "torch", Boolean(enabled))) throw new Error("torch_unavailable");
 }
 function prepareBarcodeSuccessTone() {
   const AudioContextClass = window.AudioContext || window.webkitAudioContext;
@@ -3764,6 +3753,10 @@ function CameraBarcodeScanner({ onClose, onScan, continuous = false, eyebrow = "
   const onScanRef = useRef(onScan);
   useLayoutEffect(() => { prepareBarcodeSuccessTone(); }, []);
   const [attempt, setAttempt] = useState(0);
+  const [cameraId, setCameraId] = useState("");
+  const [cameraOptions, setCameraOptions] = useState([]);
+  const [cameraReady, setCameraReady] = useState(false);
+  const cameraAdjustment = useRef(false);
   const [status, setStatus] = useState("Starting camera...");
   const [error, setError] = useState("");
   const [torchAvailable, setTorchAvailable] = useState(false);
@@ -3784,16 +3777,15 @@ function CameraBarcodeScanner({ onClose, onScan, continuous = false, eyebrow = "
   }, []);
   useEffect(() => {
     let disposed = false;
-    let autofocusTimerId = 0;
     foundRef.current = false;
     scanStateRef.current = { code: "", lastDetectedAt: 0, armed: true };
     setError("");
     setStatus("Starting rear camera...");
     setTorchAvailable(false);
     setTorchOn(false);
+    setCameraReady(false);
 
     const stopCamera = () => {
-      if (autofocusTimerId) window.clearTimeout(autofocusTimerId);
       try { controlsRef.current?.stop?.(); } catch (_) {}
       controlsRef.current = null;
       const streams = new Set([streamRef.current, videoRef.current?.srcObject].filter(Boolean));
@@ -3813,28 +3805,31 @@ function CameraBarcodeScanner({ onClose, onScan, continuous = false, eyebrow = "
         return;
       }
       try {
-        const stream = await openAutomaticRearCamera();
-        streamRef.current = stream;
+        const stream = await openAutomaticRearCamera(cameraId);
         if (disposed || !videoRef.current) {
           stream.getTracks().forEach((track) => track.stop());
           return;
         }
+        streamRef.current = stream;
         const video = videoRef.current;
         video.srcObject = stream;
         await video.play();
         const videoTrack = stream.getVideoTracks()[0];
         const videoCapabilities = cameraTrackCapabilities(videoTrack);
         try { if (videoTrack) videoTrack.contentHint = "detail"; } catch (_) {}
-        const focusMode = isAndroidCameraDevice()
-          ? await applyAndroidCameraTuning(videoTrack, videoCapabilities)
-          : await applyCameraAutofocus(videoTrack, videoCapabilities).catch(() => "");
-        if (isAndroidCameraDevice() && focusMode === "single-shot") {
-          const maintainAutofocus = async () => {
-            if (disposed || !streamRef.current) return;
-            await applyCameraAutofocus(videoTrack, videoCapabilities).catch(() => {});
-            if (!disposed) autofocusTimerId = window.setTimeout(maintainAutofocus, 2500);
-          };
-          autofocusTimerId = window.setTimeout(maintainAutofocus, 2500);
+        await applyCameraAutofocus(videoTrack, videoCapabilities);
+        if (disposed) return;
+        if (isAndroidCameraDevice()) {
+          const devices = await navigator.mediaDevices.enumerateDevices?.().catch(() => []) || [];
+          if (disposed) return;
+          const currentId = videoTrack?.getSettings?.()?.deviceId;
+          setCameraOptions(devices.filter((device) => device.kind === "videoinput" && device.deviceId
+            && !/(front|user|selfie)/i.test(device.label))
+            .sort((left, right) => rearCameraScore(right.label) - rearCameraScore(left.label))
+            .map((device, index) => ({
+              id: device.deviceId,
+              label: (device.label || `Camera ${index + 1}`) + (device.deviceId === currentId ? " (in use)" : ""),
+            })));
         }
 
         const handleDecode = (result, _scanError, activeControls) => {
@@ -4017,7 +4012,8 @@ function CameraBarcodeScanner({ onClose, onScan, continuous = false, eyebrow = "
         controlsRef.current = controls;
         if (!disposed) {
           const nativeCapability = cameraTorchSupported(videoCapabilities);
-          setTorchAvailable(typeof controls.switchTorch === "function" || nativeCapability);
+          setTorchAvailable(nativeCapability || (!isAndroidCameraDevice() && typeof controls.switchTorch === "function"));
+          setCameraReady(true);
         }
         setStatus("Point the rear camera at the product barcode.");
       } catch (cameraError) {
@@ -4029,23 +4025,40 @@ function CameraBarcodeScanner({ onClose, onScan, continuous = false, eyebrow = "
     };
     startCamera();
     return () => { disposed = true; stopCamera(); };
-  }, [attempt, continuous]);
+  }, [attempt, cameraId, continuous]);
 
   const toggleTorch = async () => {
     const controls = controlsRef.current;
     const track = streamRef.current?.getVideoTracks?.()[0];
-    if (!torchAvailable) return;
+    if (!track || !torchAvailable || cameraAdjustment.current) return;
     const next = !torchOn;
+    cameraAdjustment.current = true;
     try {
       if (typeof controls?.switchTorch === "function") await controls.switchTorch(next);
       else if (track?.applyConstraints) await applyCameraTorch(track, next);
       else throw new Error("torch_unavailable");
+      if (track !== streamRef.current?.getVideoTracks()[0]) return;
       setTorchOn(next);
       setStatus(next ? "Flashlight on. Point the rear camera at the barcode." : "Flashlight off. Point the rear camera at the barcode.");
     } catch (_) {
-      setTorchAvailable(false);
-      setTorchOn(false);
-      setStatus("Flashlight control is unavailable on this phone.");
+      if (track === streamRef.current?.getVideoTracks()[0]) {
+        setStatus("The camera did not switch the flashlight. Try another rear camera if listed.");
+      }
+    } finally {
+      cameraAdjustment.current = false;
+    }
+  };
+  const refocus = async () => {
+    const track = streamRef.current?.getVideoTracks()[0];
+    if (!track || cameraAdjustment.current) return;
+    cameraAdjustment.current = true;
+    try {
+      const mode = await applyCameraAutofocus(track);
+      if (track === streamRef.current?.getVideoTracks()[0]) {
+        setStatus(mode ? "Hold the barcode steady inside the frame." : "Focus control is unavailable on this camera. Try another lens or move the barcode farther away.");
+      }
+    } finally {
+      cameraAdjustment.current = false;
     }
   };
 
@@ -4064,6 +4077,11 @@ function CameraBarcodeScanner({ onClose, onScan, continuous = false, eyebrow = "
         <div className="camera-status" aria-live="polite">{error ? "" : status}</div>
         {detailMode && !error && <div className="camera-status">Center the label and hold steady. If glass reflects the light, turn the flashlight off and tilt the phone slightly.</div>}
         <div className="camera-actions">
+          {cameraOptions.length > 1 && <select className="select" aria-label="Scanner camera" value={cameraId} onChange={(event) => setCameraId(event.target.value)}>
+            <option value="">Automatic rear camera</option>
+            {cameraOptions.map((camera) => <option key={camera.id} value={camera.id}>{camera.label}</option>)}
+          </select>}
+          {cameraReady && isAndroidCameraDevice() && <button type="button" className="btn btn-ghost" onClick={refocus}>Refocus</button>}
           {!error && <button type="button" className={"btn " + (detailMode ? "btn-primary" : "btn-ghost")} aria-pressed={detailMode} onClick={toggleDetailMode}><Search /> Small or reflective label</button>}
           <button type="button" className="btn btn-ghost" onClick={onClose}>{continuous ? "Done" : "Cancel"}</button>
           {!error && <button type="button" className={"btn " + (torchOn ? "btn-primary" : "btn-ghost")} onClick={toggleTorch} disabled={!torchAvailable} title={torchAvailable ? "Toggle the rear-camera flashlight" : "Flashlight control is unavailable on this camera"}><Zap /> {torchAvailable ? (torchOn ? "Flash off" : "Flashlight") : "Flash unavailable"}</button>}
