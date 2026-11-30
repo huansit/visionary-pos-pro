@@ -6084,6 +6084,7 @@ body{overscroll-behavior:none}
 .emergency-cashier .cape-register-actions .btn,.emergency-cashier .cape-product-search .btn,.emergency-cashier .cape-cart-line .btn{width:auto;flex:0 0 auto}
 .cape-register-content{padding:16px}
 .cape-service h2,.cape-cart h2{font-size:17px;margin:0 0 10px}
+.cape-service-hint{color:var(--muted);font-size:13px;margin:-4px 0 10px}
 .cape-service-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .cape-service-options .btn{height:auto;min-height:60px;font-size:16px;white-space:normal}
 .cape-service-options .dine{background:#e5f4ec;color:#174833;border-color:#a4ccba}
@@ -6099,7 +6100,21 @@ body{overscroll-behavior:none}
 .cape-register .emergency-products .btn{gap:8px}
 .cape-register .emergency-products .btn span:last-child{flex:0 1 auto}
 .cape-sale-feedback{margin:0;padding:10px 12px;border:1px solid var(--border);border-radius:10px}
-@media(max-width:680px){.cape-sales-grid{grid-template-columns:1fr}.cape-register-head,.cape-register-content{padding:12px}}
+.cape-mpesa{display:grid;gap:10px;padding:14px}
+.cape-mpesa h2{font-size:17px}
+.cape-mpesa-list{display:grid;gap:6px;max-height:40dvh;overflow:auto}
+.cape-mpesa-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;padding:9px 10px;border-radius:9px;background:var(--surface-2)}
+.cape-mpesa-row small{display:block;color:var(--muted)}
+.cape-mpesa-amount{text-align:right}
+@media(max-width:680px){
+  .cape-register{grid-template-columns:minmax(0,1fr);gap:12px}
+  .cape-register-head,.cape-register-content{padding:12px}
+  .cape-register-head > .cape-register-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%}
+  .cape-register-head > .cape-register-actions .btn{width:100%;min-width:0;min-height:44px;height:auto;padding:8px;white-space:normal}
+  .cape-register-head .cape-receipts-toggle{grid-column:1/-1}
+  .cape-sales-grid{grid-template-columns:minmax(0,1fr)}
+  .cape-register .emergency-products .btn > span{min-width:0;overflow-wrap:anywhere}
+}
 .emergency-access{padding:16px;margin:10px 0}
 .emergency-access summary{font-weight:700;cursor:pointer;margin-bottom:8px}
 .emergency-access .expbtns{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
@@ -7609,13 +7624,14 @@ function EnvironmentBadge({ mode, compact }) {
 /* ================================================================== */
 /*  App                                                               */
 /* ================================================================== */
-export default function VisionPOS() {
-  return ["cape-town", "emergency"].includes(new URLSearchParams(window.location.search).get("cashier"))
+export default function VisionPOS({ capeTownCashier = false }) {
+  return capeTownCashier
     ? <EmergencyCashier /> : <VisionPOSWorkspace />;
 }
 
 function EmergencyCashier() {
   const [loginPin, setLoginPin] = useState("");
+  const [mpesaOpen, setMpesaOpen] = useState(false);
   const [account, setAccount] = useState(null);
   const [token, setToken] = useState("");
   const [catalog, setCatalog] = useState(null);
@@ -7624,12 +7640,16 @@ function EmergencyCashier() {
   const [cart, setCart] = useState({});
   const [customer, setCustomer] = useState("");
   const [payment, setPayment] = useState("cash");
+  const [mpesaPhone, setMpesaPhone] = useState("");
+  const [mpesaReference, setMpesaReference] = useState("");
+  const [paymentWaiting, setPaymentWaiting] = useState(false);
   const [receipt, setReceipt] = useState(null);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState(null);
   const [scanner, setScanner] = useState(false);
   const requestInFlight = useRef(false);
+  const retrySale = useRef(null);
   const products = catalog?.products || [];
   const price = (product) => service === "takeaway" ? product.takeawayPriceCents : product.priceCents;
   const lines = Object.entries(cart).flatMap(([productId, qty]) => {
@@ -7648,6 +7668,10 @@ function EmergencyCashier() {
     insufficient_role: "Sign in with an approved cashier account.",
     emergency_stock_changed: "Available stock changed. Review your cart and try again.",
     emergency_price_changed: "The price changed or is below cost. Review the current prices before retrying.",
+    emergency_mpesa_pending: "Waiting for a verified M-Pesa payment. The sale will finish automatically when it matches.",
+    emergency_mpesa_mismatch: "That M-Pesa receipt is unavailable, already used, or has a different amount.",
+    emergency_mpesa_prompt_failed: "The M-Pesa prompt was declined, failed, or expired.",
+    emergency_mpesa_unavailable: "M-Pesa prompts are unavailable for this branch.",
     inventory_write_busy_retry: "The till is busy. Retry this sale in a moment.",
     invalid_or_missing_user_session: "Your session expired. Sign in again to retry the same sale.",
   }[error.message] || "The server could not confirm the request. Check your connection.");
@@ -7695,10 +7719,11 @@ function EmergencyCashier() {
     return true;
   };
   const submit = async (event) => {
-    event.preventDefault();
+    event?.preventDefault();
     if (requestInFlight.current || (!pending && (!lines.length || lines.length !== Object.keys(cart).length))) return;
     const body = pending || { requestId: crypto.randomUUID(), serviceType: service, paymentMethod: payment,
       customerName: customer.trim() || "Walk-in",
+      ...(payment === "mpesa_receipt" ? { reference: mpesaReference.trim().toUpperCase() } : {}),
       items: lines.map(({ productId, qty, priceCents }) => ({ productId, qty, priceCents })) };
     requestInFlight.current = true;
     setBusy(true);
@@ -7707,16 +7732,24 @@ function EmergencyCashier() {
     setPending(body);
     try {
       sessionStorage.setItem(requestKey(account.id), JSON.stringify(body));
+      if (!pending && body.paymentMethod === "mpesa_prompt") {
+        await api("mpesa-prompt", token, { ...body, phoneNumber: mpesaPhone.trim() });
+      }
       const saved = await api("checkout", token, body);
-      setReceipt(saved);
+      setReceipt({ ...saved, paymentMethod: body.paymentMethod });
       setCart({});
       setCustomer("");
+      setMpesaPhone("");
+      setMpesaReference("");
+      setPaymentWaiting(false);
       sessionStorage.removeItem(requestKey(account.id));
       setPending(null);
       await loadCatalog().catch(() => setCatalog(null));
     } catch (error) {
+      setPaymentWaiting(error.message === "emergency_mpesa_pending");
       if (["emergency_stock_changed", "emergency_price_changed", "emergency_sale_invalid", "takeaway_cashier_not_enabled",
-        "emergency_access_unavailable", "emergency_request_conflict"].includes(error.message)) {
+        "emergency_access_unavailable", "emergency_request_conflict", "emergency_mpesa_mismatch",
+        "emergency_mpesa_unavailable", "emergency_mpesa_prompt_failed"].includes(error.message)) {
         sessionStorage.removeItem(requestKey(account.id));
         setPending(null);
         await loadCatalog().catch(() => setCatalog(null));
@@ -7724,6 +7757,12 @@ function EmergencyCashier() {
       setMessage(describe(error));
     } finally { requestInFlight.current = false; setBusy(false); }
   };
+  useEffect(() => { retrySale.current = submit; });
+  useEffect(() => {
+    if (!pending?.paymentMethod?.startsWith("mpesa_") || !token) return;
+    const timer = window.setInterval(() => { if (!document.hidden) void retrySale.current?.(); }, 5000);
+    return () => window.clearInterval(timer);
+  }, [pending, token]);
   if (!account) return <main className="vpos cape-login" style={{ "--cape-art": `url("${import.meta.env.BASE_URL}cape-town-lounge.png")` }}><style>{css}</style>
     <div className="cape-login-brand">
       <img className="cape-login-mark" src={import.meta.env.BASE_URL + "cape-town-lounge.png"} alt="Cape Town Lounge" />
@@ -7760,6 +7799,7 @@ function EmergencyCashier() {
             <div className="cape-register-meta">{account.name}{catalog ? " · Access until " + dt(catalog.expiresAt) : ""}</div></div>
         </div>
         <div className="cape-register-actions">
+        <button type="button" className="btn btn-ghost cape-receipts-toggle" aria-expanded={mpesaOpen} onClick={() => setMpesaOpen((open) => !open)}>M-Pesa receipts</button>
         {!pending && <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => loadCatalog().then(() => setMessage("")).catch((error) => setMessage(describe(error)))}><RefreshCw /> Refresh stock</button>}
         <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => {
           setBusy(true);
@@ -7768,11 +7808,13 @@ function EmergencyCashier() {
         </div>
       </header>
       {message && <p className="panel cape-sale-feedback" role="alert">{message}</p>}
-      {receipt && <p className="panel cape-sale-feedback" role="status"><b>{receipt.number}</b> · {fmt(receipt.totalCents, "KES")} · {receipt.paidCents ? "Cash paid" : "Unpaid invoice"}</p>}
+      {receipt && <p className="panel cape-sale-feedback" role="status"><b>{receipt.number}</b> · {fmt(receipt.totalCents, "KES")} · {receipt.paymentMethod?.startsWith("mpesa_") ? "M-Pesa paid" : receipt.paidCents ? "Cash paid" : "Unpaid invoice"}</p>}
+      {mpesaOpen && <CapeTownMpesaReceipts token={token} />}
       <form className="panel emergency-fields cape-register-content" onSubmit={submit}>
-        {pending ? <p>Retry the pending sale to check whether the server saved it.</p> : catalog && <>
+        {pending ? <p>{pending.paymentMethod.startsWith("mpesa_") ? "Checking for a matching M-Pesa payment." : "Retry the pending sale to check whether the server saved it."}</p> : catalog && <>
           {catalog.takeaway && <section className="cape-service" aria-labelledby="cape-service-title">
             <h2 id="cape-service-title">Choose service</h2>
+            {!service && <p className="cape-service-hint">Select a service to open products, the cart, and payment options.</p>}
             <div className="cape-service-options">
               <button type="button" className="btn dine" aria-pressed={service === "dine_in"} disabled={lines.length > 0 || busy} onClick={() => setService("dine_in")}>Dine in</button>
               <button type="button" className="btn takeaway" aria-pressed={service === "takeaway"} disabled={lines.length > 0 || busy} onClick={() => setService("takeaway")}>Take away</button>
@@ -7804,15 +7846,27 @@ function EmergencyCashier() {
             <label>Customer<input className="input" value={customer} onChange={(event) => setCustomer(event.target.value)}
               required={payment === "invoice"} maxLength={120} placeholder={payment === "cash" ? "Walk-in" : "Customer name"} /></label>
             <label>Payment<select className="select" value={payment} onChange={(event) => setPayment(event.target.value)}>
-              <option value="cash">Cash received</option><option value="invoice">Unpaid invoice</option>
+              <option value="cash">Cash received</option><option value="mpesa_prompt">M-Pesa · Send phone prompt</option>
+              <option value="mpesa_receipt">M-Pesa · Match receipt code</option><option value="invoice">Unpaid invoice</option>
             </select></label>
-            <button className="btn btn-primary" disabled={busy || !lines.length}>{busy ? "Checking sale…" : "Save sale · " + fmt(total, "KES")}</button>
+            {payment === "mpesa_prompt" && <label>Customer phone<input className="input" type="tel" required
+              pattern="(?:0|\+?254)[17][0-9]{8}" placeholder="07… or +254…" value={mpesaPhone} onChange={(event) => setMpesaPhone(event.target.value)} /></label>}
+            {payment === "mpesa_receipt" && <label>Full M-Pesa receipt code<input className="input" required
+              pattern="[A-Za-z0-9]{8,20}" autoCapitalize="characters" value={mpesaReference} onChange={(event) => setMpesaReference(event.target.value)} /></label>}
+            <button className="btn btn-primary" disabled={busy || !lines.length}>{busy ? "Checking sale…" :
+              (payment === "mpesa_prompt" ? "Send prompt" : payment === "mpesa_receipt" ? "Match and finish sale" : "Save sale") + " · " + fmt(total, "KES")}</button>
             </div>
           </div>}
         </>}
         {pending && <button className="btn btn-primary" disabled={busy}>
           {busy ? "Checking sale…" : "Retry pending sale"}
         </button>}
+        {pending && paymentWaiting && <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => {
+          sessionStorage.removeItem(requestKey(account.id));
+          setPending(null);
+          setPaymentWaiting(false);
+          setMessage("Stopped checking. Any completed M-Pesa payment will still appear in receipts.");
+        }}>Stop checking</button>}
         {!pending && !catalog && <p>Refresh stock to reopen the sales screen.</p>}
       </form>
     </div>
@@ -7825,6 +7879,63 @@ function EmergencyCashier() {
       return false;
     }} />}
   </main>;
+}
+
+function CapeTownMpesaReceipts({ token }) {
+  const [receipts, setReceipts] = useState(null);
+  const [error, setError] = useState("");
+  const [refresh, setRefresh] = useState(0);
+  const [search, setSearch] = useState("");
+  useEffect(() => {
+    let cancelled = false;
+    let loading = false;
+    const load = async () => {
+      if (document.hidden || loading) return;
+      loading = true;
+      try {
+        const params = new URLSearchParams({ branchId: "b_cpt", limit: "30", search: search.trim() });
+        const response = await syncFetch(syncConfig().apiBaseUrl + "/api/integrations/kopokopo/cape-town-cashier/transactions?" + params,
+          { cache: "no-store", headers: { "X-Session-Token": token } });
+        if (!response.ok) throw new Error(response.status === 401 || response.status === 403
+          ? "Cashier access has ended. Sign in again after access is enabled." : "Could not refresh M-Pesa receipts.");
+        const data = await response.json();
+        if (!cancelled) {
+          setReceipts((data.transactions || []).filter((row) => row.providerVerified && row.purpose !== "stock_funding"));
+          setError("");
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setReceipts(null);
+          setError(err.message || "Could not refresh M-Pesa receipts.");
+        }
+      } finally { loading = false; }
+    };
+    const searchTimer = window.setTimeout(load, 250);
+    const timer = window.setInterval(load, 20_000);
+    document.addEventListener("visibilitychange", load);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(searchTimer);
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", load);
+    };
+  }, [token, refresh, search]);
+  return <section className="panel cape-mpesa" aria-labelledby="cape-mpesa-title">
+    <div className="emergency-toolbar cape-register-actions">
+      <h2 id="cape-mpesa-title">M-Pesa receipts</h2>
+      <button type="button" className="btn xs btn-ghost" onClick={() => setRefresh((value) => value + 1)}>Refresh</button>
+    </div>
+    <input className="input" aria-label="Search M-Pesa receipts" placeholder="Search payer or last 4 characters"
+      maxLength={80} value={search} onChange={(event) => { setReceipts(null); setSearch(event.target.value); }} />
+    {error ? <p role="alert">{error}</p> : !receipts ? <p role="status">Loading receipts…</p> : !receipts.length
+      ? <p>No matching receipts.</p> : <div className="cape-mpesa-list">
+        {receipts.map((row) => <div className="cape-mpesa-row" key={row.id}>
+          <div><strong>{row.payerName || "M-Pesa customer"}</strong><small>{row.referenceMasked} · {dt(row.originationTime || row.createdAt)}</small></div>
+          <div className="cape-mpesa-amount"><strong>{fmt(row.amountCents, row.currency || "KES")}</strong>
+            <small>{row.reversedAt || row.status === "reversed" ? "Reversed" : row.remainingCents > 0 ? fmt(row.remainingCents, "KES") + " available" : "Allocated"}</small></div>
+        </div>)}
+      </div>}
+  </section>;
 }
 
 function VisionPOSWorkspace() {
@@ -17276,7 +17387,7 @@ function EmergencyCashierAccess({ branch, data, update }) {
   return <details className="panel emergency-access">
     <summary>Cape Town Cashier</summary>
     <div className="sub">{branch.emergencyCashierUntil > Date.now() ? "Enabled until " + dt(branch.emergencyCashierUntil) : "Access is off"}</div>
-    <a href="?cashier=cape-town" target="_blank" rel="noreferrer">Open Cape Town Cashier</a>
+    <a href="/cape-town-cashier/" target="_blank" rel="noreferrer">Open Cape Town Cashier</a>
     <div className="fridge-product-options">
       {cashiers.map((cashier) => <label key={cashier.id}>
         <input type="checkbox" disabled={busy} checked={cashierIds.includes(cashier.id)} onChange={(event) => {

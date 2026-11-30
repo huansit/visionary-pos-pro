@@ -4046,6 +4046,10 @@ test("emergency browser checkout requires active access and saves a sale once", 
     .send({ cashierIds: [cashierId], minutes: 60 }).expect(200);
   await signIn("0000").expect(401);
   const { body: login } = await signIn("7348").expect(200);
+  const mpesa = (branch) => request(app).get("/api/integrations/kopokopo/cape-town-cashier/transactions")
+    .query({ branchId: branch }).set("X-Session-Token", login.sessionToken);
+  await mpesa("b_sip").expect(403);
+  await mpesa("b_cpt").expect(200).expect(({ body }) => assert.ok(Array.isArray(body.transactions)));
   const call = (method, suffix) => request(app)[method]("/api/sync/emergency-cashier/" + suffix)
     .set("X-Session-Token", login.sessionToken);
   const body = { requestId: "4bc5750b-253b-45fd-a416-a474101535bd", serviceType: "dine_in", paymentMethod: "cash",
@@ -4071,9 +4075,44 @@ test("emergency browser checkout requires active access and saves a sale once", 
         payload: { invoiceId: "emergency-terminal-overlap", productId, branchId, qty: -1 } },
     ],
   }).expect(409).expect(({ body }) => assert.equal(body.rejected[0]?.reason, "emergency_stock_changed"));
+  await withAdminSession(request(app).post("/api/sync/push")).send({ events: [{
+    id: "emergency-mpesa-stock-test", type: "stockMovement", branchId, payload: { productId, branchId, qty: 4 },
+  }] }).expect(200);
+  const mpesaSale = { ...body, requestId: "50146401-10c0-488a-8481-df99c411743a",
+    paymentMethod: "mpesa_receipt", reference: "TESTCAPE128" };
+  await call("post", "checkout").send(mpesaSale).expect(409)
+    .expect(({ body }) => assert.equal(body.error, "emergency_mpesa_pending"));
+  await pool.query(
+    `INSERT INTO kopokopo_transactions
+      (id, webhook_event_id, reference, reference_last4, amount_cents, currency, status, branch_id)
+     VALUES ($1, $2, $3, 'E128', 2000, 'KES', 'Received', $4)`,
+    ["cape-payment-test", "cape-webhook-test", mpesaSale.reference, branchId]
+  );
+  const { body: mpesaReceipt } = await call("post", "checkout").send(mpesaSale).expect(200);
+  assert.equal(mpesaReceipt.paidCents, 2000);
+  await call("post", "checkout").send(mpesaSale).expect(200).expect(mpesaReceipt);
+  await call("post", "checkout").send({ ...mpesaSale, requestId: "448bd379-e516-4253-b0f0-d5ac75138dd5" }).expect(409)
+    .expect(({ body }) => assert.equal(body.error, "emergency_mpesa_mismatch"));
+  const promptSale = { ...body, requestId: "a00bcaa1-107f-4c78-8697-ea4edd296092", paymentMethod: "mpesa_prompt" };
+  const promptKey = "cape-pos:" + crypto.createHash("sha256").update(cashierId + ":" + promptSale.requestId).digest("hex");
+  await call("post", "checkout").send(promptSale).expect(409)
+    .expect(({ body }) => assert.equal(body.error, "emergency_mpesa_pending"));
+  await pool.query(
+    `INSERT INTO kopokopo_transactions
+      (id, webhook_event_id, reference, reference_last4, amount_cents, currency, status, branch_id)
+     VALUES ('cape-prompt-payment', 'cape-prompt-event', 'TESTCAPE129', 'E129', 2000, 'KES', 'Received', $1)`, [branchId]
+  );
+  await pool.query(
+    `INSERT INTO kopokopo_incoming_payment_requests
+      (id, idempotency_key, branch_id, till_number, amount_cents, status, provider_transaction_id, expires_at, created_by)
+     VALUES ('cape-prompt-request', $1, $2, '123456', 2000, 'completed', 'cape-prompt-payment', $3, $4)`,
+    [promptKey, branchId, new Date(Date.now() + 60_000), cashierId]
+  );
+  await call("post", "checkout").send(promptSale).expect(200).expect(({ body }) => assert.equal(body.paidCents, 2000));
   await request(app).get("/api/sync/pull").set("X-Session-Token", login.sessionToken).expect(401);
   await withAdminSession(request(app).post("/api/sync/emergency-cashier/access"))
     .send({ cashierIds: [], minutes: 0 }).expect(200);
+  await mpesa("b_cpt").expect(403);
   await call("get", "catalog").expect(403);
   await call("post", "checkout").send(body).expect(200).expect(receipt);
   await withAdminSession(request(app).post("/api/sync/emergency-cashier/access"))

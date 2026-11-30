@@ -8,22 +8,25 @@ function isInstalled() {
     || window.navigator.standalone === true;
 }
 
-function recentlyDismissed() {
+function recentlyDismissed(key) {
   try {
-    const dismissedAt = Number(window.localStorage.getItem(DISMISS_KEY) || 0);
+    const dismissedAt = Number(window.localStorage.getItem(key) || 0);
     return dismissedAt > 0 && Date.now() - dismissedAt < DISMISS_FOR_MS;
   } catch {
     return false;
   }
 }
 
-export default function PwaInstallPrompt() {
+export default function PwaInstallPrompt({ capeTownCashier = false }) {
+  const appName = capeTownCashier ? "Cape Town Cashier" : "VisionPOS";
+  const icon = capeTownCashier ? "/icons/cape-town-cashier-192.png" : "/icons/visionpos-192.png";
+  const dismissKey = capeTownCashier ? DISMISS_KEY + ":cape-town" : DISMISS_KEY;
   const [installEvent, setInstallEvent] = useState(null);
   const [show, setShow] = useState(false);
   const [showIosHelp, setShowIosHelp] = useState(false);
 
   useEffect(() => {
-    if (isInstalled() || recentlyDismissed()) return undefined;
+    if (isInstalled() || recentlyDismissed(dismissKey)) return undefined;
 
     const isIos = /iphone|ipad|ipod/i.test(window.navigator.userAgent || "");
     const onInstallReady = (event) => {
@@ -50,11 +53,11 @@ export default function PwaInstallPrompt() {
       window.removeEventListener("appinstalled", onInstalled);
       if (iosTimer) window.clearTimeout(iosTimer);
     };
-  }, []);
+  }, [dismissKey]);
 
   const dismiss = () => {
     try {
-      window.localStorage.setItem(DISMISS_KEY, String(Date.now()));
+      window.localStorage.setItem(dismissKey, String(Date.now()));
     } catch {
       // The prompt can still be dismissed when private storage is unavailable.
     }
@@ -80,15 +83,15 @@ export default function PwaInstallPrompt() {
   if (!show) return null;
 
   return (
-    <aside style={styles.prompt} role="dialog" aria-label="Install VisionPOS app">
+    <aside style={styles.prompt} role="dialog" aria-label={"Install " + appName}>
       <button type="button" onClick={dismiss} aria-label="Dismiss install prompt" title="Dismiss" style={styles.close}>×</button>
-      <img src="/icons/visionpos-192.png" alt="" width="46" height="46" style={styles.icon} />
+      <img src={icon} alt="" width="46" height="46" style={styles.icon} />
       <div style={styles.copy}>
-        <strong style={styles.title}>Install VisionPOS</strong>
+        <strong style={styles.title}>Install {appName}</strong>
         <span style={styles.text}>
           {showIosHelp
-            ? "In Safari, tap Share, then Add to Home Screen."
-            : "Open VISIONPOS faster from your home screen or desktop."}
+            ? "In Safari, tap Share, then Add to Home Screen. Turn on Open as Web App if shown."
+            : "Open from your home screen or desktop."}
         </span>
       </div>
       {!showIosHelp && (

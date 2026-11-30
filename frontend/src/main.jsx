@@ -75,11 +75,14 @@ class VisionPOSErrorBoundary extends React.Component {
   }
 }
 
+const isCapeTownApp = /^\/cape-town-cashier\/(?:index\.html)?$/.test(window.location.pathname);
+const isLegacyCapeTown = ["cape-town", "emergency"].includes(new URLSearchParams(window.location.search).get("cashier"));
+
 createRoot(document.getElementById("root")).render(
   <React.StrictMode>
     <VisionPOSErrorBoundary>
-      <VisionPOS />
-      <PwaInstallPrompt />
+      <VisionPOS capeTownCashier={isCapeTownApp || isLegacyCapeTown} />
+      {!isLegacyCapeTown && <PwaInstallPrompt capeTownCashier={isCapeTownApp} />}
     </VisionPOSErrorBoundary>
   </React.StrictMode>
 );

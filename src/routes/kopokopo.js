@@ -2,6 +2,7 @@ import { branchOperationsEnabled } from "../branchOperations.js";
 import crypto from "node:crypto";
 import { Router } from "express";
 import { requireAdminOrSupervisor, requireOwnerOrAdmin, requireRoles } from "../auth.js";
+import { requireCapeTownCashierAccess } from "./sync.js";
 import { isMySql, q, serverNow, tx } from "../db.js";
 import { publishRealtimeEvent } from "../realtime.js";
 import {
@@ -1322,7 +1323,14 @@ router.delete("/sandbox-tests/:id", requireOwnerOrAdmin, async (req, res) => {
   }
 });
 
-router.get("/transactions", requireKopokopoViewer, async (req, res) => {
+router.get("/transactions", requireKopokopoViewer, transactionLedger);
+router.get("/cape-town-cashier/transactions", requireCapeTownCashierAccess, (req, res) => {
+  res.set("Cache-Control", "no-store");
+  if (req.query.branchId !== "b_cpt") return res.status(403).json({ error: "branch_not_authorized" });
+  return transactionLedger(req, res);
+});
+
+async function transactionLedger(req, res) {
   try {
     const config = kopokopoConfig();
     const enabled = kopokopoEnabled();
@@ -1618,7 +1626,7 @@ router.get("/transactions", requireKopokopoViewer, async (req, res) => {
     console.error("Kopo Kopo transaction ledger failed:", error);
     return res.status(500).json({ error: "kopokopo_transaction_ledger_failed" });
   }
-});
+}
 
 router.get("/invoice-offsets", requireKopokopoViewer, async (req, res) => {
   try {

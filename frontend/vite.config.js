@@ -35,6 +35,7 @@ export default defineConfig({
     rollupOptions: {
       input: {
         main: path.resolve("index.html"),
+        capeTownCashier: path.resolve("cape-town-cashier/index.html"),
         boltFoodSipcity: path.resolve("bolt-food-sipcity.html"),
       },
       output: {
