@@ -13103,6 +13103,32 @@ function DashboardTab({ data, update, branch, online, maintenance, onSyncAll, on
 
 /* ---- Products ---- */
 const CATS = ["Whisky", "Gin", "Vodka", "Rum", "Cognac", "Wine", "Beer", "Spirits", "Other"];
+function productKeysWithActivity(data) {
+  const keysById = new Map(data.products.map((product) => [String(product.id), productDedupeKey(product)]));
+  const used = new Set();
+  const remember = (line) => {
+    const key = keysById.get(String(line?.productId));
+    const sku = normalizeBarcode(line?.sku).toLowerCase();
+    if (key) used.add(key);
+    if (sku) used.add("sku:" + sku);
+  };
+  for (const collection of [
+    data.stockMovements, data.invoices, data.orders, data.purchases,
+    data.borrowings, data.stockTransferRequests, data.externalStockLoans,
+    data.externalStockLoanReturns,
+  ]) {
+    for (const record of collection || []) {
+      remember(record);
+      if (Array.isArray(record.items)) record.items.forEach(remember);
+    }
+  }
+  for (const count of data.countLog || []) {
+    if ([count.qty, count.counted, count.system, count.snapshotSystem, count.finalQty, count.soldSince]
+      .some((quantity) => Number(quantity) !== 0 && Number.isFinite(Number(quantity)))) remember(count);
+  }
+  return used;
+}
+
 function ProductsTab({ data, update, branch, isAdmin, onNavigate }) {
   const cur = data.settings.currency;
   const [adding, setAdding] = useState(false);
@@ -13113,6 +13139,8 @@ function ProductsTab({ data, update, branch, isAdmin, onNavigate }) {
   const [scannedProductId, setScannedProductId] = useState("");
   const [catF, setCatF] = useState("All");
   const [statusF, setStatusF] = useState("all");
+  const [stockF, setStockF] = useState("all");
+  const [unusedOnly, setUnusedOnly] = useState(false);
   const [delMsg, setDelMsg] = useState("");
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [scannerOn, setScannerOn] = useState(true);
@@ -13129,6 +13157,26 @@ function ProductsTab({ data, update, branch, isAdmin, onNavigate }) {
   const cleanCode = (value) => String(value || "").trim().replace(/\s+/g, "");
   const isBranchProduct = (p) => productVisibleInBranch(p, data, branch.id);
   const visibleBranchProducts = branchProductsUnique(data, branch.id);
+  const stockByKey = useMemo(() => {
+    const visibleProducts = data.products.filter((p) => productVisibleInBranch(p, data, branch.id));
+    const movementsById = new Map();
+    for (const movement of data.stockMovements) {
+      if (movement.branchId !== branch.id) continue;
+      if (!movementsById.has(movement.productId)) movementsById.set(movement.productId, []);
+      movementsById.get(movement.productId).push(movement);
+    }
+    const stock = new Map();
+    for (const product of visibleProducts) {
+      const key = productDedupeKey(product);
+      const quantity = onHand({ stockMovements: movementsById.get(product.id) || [] }, product.id, branch.id);
+      stock.set(key, (stock.get(key) || 0) + quantity);
+    }
+    return stock;
+  }, [data.products, data.stockMovements, data.branches, branch.id]);
+  const usedProductKeys = useMemo(() => unusedOnly ? productKeysWithActivity(data) : null, [
+    unusedOnly, data.products, data.stockMovements, data.invoices, data.orders, data.purchases,
+    data.borrowings, data.stockTransferRequests, data.externalStockLoans, data.externalStockLoanReturns, data.countLog,
+  ]);
   const enabledProductCount = visibleBranchProducts.filter(productIsEnabled).length;
   const scannedProduct = visibleBranchProducts.find((p) => p.id === scannedProductId) || null;
   const purchaseLotTrace = useMemo(
@@ -13202,7 +13250,7 @@ function ProductsTab({ data, update, branch, isAdmin, onNavigate }) {
   }, [branch.id, copyFrom, data.branches]);
   useEffect(() => {
     setVisibleProductCount(40);
-  }, [branch.id, q, catF, statusF, scannedProductId]);
+  }, [branch.id, q, catF, statusF, stockF, unusedOnly, scannedProductId]);
   const printBarcodeLabel = () => {
     const code = cleanCode(f.barcode) || generateBarcodeValue();
     const w = window.open("", "_blank", "width=420,height=320");
@@ -13306,6 +13354,25 @@ function ProductsTab({ data, update, branch, isAdmin, onNavigate }) {
         ? { ...item, status, enabled, active: enabled, synced: false, updatedAt }
         : item),
     }));
+  };
+  const disableUnusedProducts = (products) => {
+    if (!isAdmin || !products.length) return;
+    if (!window.confirm(`Disable ${products.length} unused product(s) across all branches? You can enable them again in Products.`)) return;
+    const selectedIds = new Set(products.map((product) => product.id));
+    const updatedAt = now();
+    update((d) => {
+      const used = productKeysWithActivity(d);
+      const keys = new Set(branchProductsUnique(d, branch.id)
+        .filter((product) => selectedIds.has(product.id) && !used.has(productDedupeKey(product)))
+        .map(productDedupeKey));
+      if (!keys.size) return d;
+      return {
+        ...d,
+        products: d.products.map((product) => keys.has(productDedupeKey(product)) && productIsEnabled(product)
+          ? { ...product, status: "disabled", enabled: false, active: false, synced: false, updatedAt }
+          : product),
+      };
+    });
   };
   const [impMsg, setImpMsg] = useState("");
   const copyBranches = data.branches.filter((b) => b.id !== branch.id);
@@ -13503,12 +13570,23 @@ function ProductsTab({ data, update, branch, isAdmin, onNavigate }) {
       <div className="ptools catalog-toolbar">
         <div className="possearch"><Search /><input placeholder="Search products by name or SKU…" value={q} onChange={(e) => { setQ(e.target.value); setScannedProductId(""); }} /></div>
         <details className="catalog-filter-menu">
-          <summary className="btn sm btn-ghost" aria-label="Product filters" title="Product filters"><SlidersHorizontal /> Filters{catF !== "All" || statusF !== "all" ? <span className="catalog-filter-count">{Number(catF !== "All") + Number(statusF !== "all")}</span> : null}<ChevronDown /></summary>
+          <summary className="btn sm btn-ghost" aria-label="Product filters" title="Product filters"><SlidersHorizontal /> Filters{(catF !== "All" || statusF !== "all" || stockF !== "all" || unusedOnly) && <span className="catalog-filter-count">{Number(catF !== "All") + Number(statusF !== "all") + Number(stockF !== "all") + Number(unusedOnly)}</span>}<ChevronDown /></summary>
           <div className="catalog-filter-panel">
             <label><span>Category</span><select className="select" value={catF} onChange={(e) => { setCatF(e.target.value); setScannedProductId(""); }}>
               {["All", ...Array.from(new Set(visibleBranchProducts.map((p) => p.category)))].map((c) => <option key={c} value={c}>{c === "All" ? "All categories" : c}</option>)}</select></label>
             <label><span>Status</span><select className="select" value={statusF} onChange={(e) => { setStatusF(e.target.value); setScannedProductId(""); }} aria-label="Product status">
               <option value="all">All statuses</option><option value="enabled">Enabled</option><option value="disabled">Disabled</option>
+            </select></label>
+            <label><span>Stock</span><select className="select" value={stockF} onChange={(e) => { setStockF(e.target.value); setScannedProductId(""); }}>
+              <option value="all">All stock levels</option>
+              <option value="most">Most stock first</option>
+              <option value="in">In stock</option>
+              <option value="low">Low stock</option>
+              <option value="out">No stock</option>
+            </select></label>
+            <label><span>History</span><select className="select" value={unusedOnly ? "unused" : "all"} onChange={(e) => { setUnusedOnly(e.target.value === "unused"); setScannedProductId(""); }}>
+              <option value="all">All products</option>
+              <option value="unused">Never stocked or sold</option>
             </select></label>
           </div>
         </details>
@@ -13549,20 +13627,29 @@ function ProductsTab({ data, update, branch, isAdmin, onNavigate }) {
       {(() => {
         const reorder = data.settings.reorderLevel || 4;
         const query = q.trim();
+        const stockFor = (product) => stockByKey.get(productDedupeKey(product)) || 0;
         const list = sortProductsAZ(visibleBranchProducts.filter((p) => scannedProductId
           ? p.id === scannedProductId
           : (statusF === "all" || (statusF === "enabled" ? productIsEnabled(p) : !productIsEnabled(p)))
             && (catF === "All" || p.category === catF)
+            && (!usedProductKeys || !usedProductKeys.has(productDedupeKey(p)))
+            && (stockF !== "in" || stockFor(p) > 0)
+            && (stockF !== "low" || (stockFor(p) > 0 && stockFor(p) <= (p.reorderLevel ?? reorder)))
+            && (stockF !== "out" || stockFor(p) <= 0)
             && (query === "" || p.name.toLowerCase().includes(query.toLowerCase()) || p.sku.toLowerCase().includes(query.toLowerCase()) || productCodeMatch(p, query) || [p.barcode, ...(p.barcodes || [])].some((code) => cleanCode(code).toLowerCase().includes(cleanCode(query).toLowerCase())))));
+        if (!scannedProductId && stockF === "most") list.sort((a, b) => stockFor(b) - stockFor(a));
         const visibleProducts = list.slice(0, visibleProductCount);
+        const unusedEnabled = isAdmin && unusedOnly && !scannedProductId ? list.filter(productIsEnabled) : [];
         return (
-          <><div className="ptblwrap products-scroll-region">
+          <>{unusedEnabled.length > 0 && <div className="ptools">
+            <button type="button" className="btn sm btn-ghost" onClick={() => disableUnusedProducts(unusedEnabled)}>Disable matching unused products ({unusedEnabled.length})</button>
+          </div>}<div className="ptblwrap products-scroll-region">
             <table className="ptbl">
               <thead><tr><th>Product</th><th>Category</th><th className="num">Stock</th><th className="num">Moving avg cost</th><th className="num">Selling price</th><th className="num">Margin</th><th>Status</th><th></th></tr></thead>
               <tbody>
                 {list.length === 0 && <tr><td colSpan={8} style={{ color: "var(--muted-2)", textAlign: "center", padding: 22 }}>No products match.</td></tr>}
                 {visibleProducts.map((p) => {
-                  const left = productOnHand(data, p, branch.id);
+                  const left = stockFor(p);
                   const cls = left <= 0 ? "out" : left <= (p.reorderLevel ?? reorder) ? "low" : "ok";
                   const branchCost = branchInventoryCostCents(data, p, branch.id);
                   const branchPrice = branchProductPriceCents(p, branch.id);
