@@ -23,12 +23,13 @@ export default function PwaInstallPrompt({ capeTownCashier = false }) {
   const dismissKey = capeTownCashier ? DISMISS_KEY + ":cape-town" : DISMISS_KEY;
   const [installEvent, setInstallEvent] = useState(null);
   const [show, setShow] = useState(false);
-  const [showIosHelp, setShowIosHelp] = useState(false);
+  const [installHelp, setInstallHelp] = useState("");
 
   useEffect(() => {
     if (isInstalled() || recentlyDismissed(dismissKey)) return undefined;
 
     const isIos = /iphone|ipad|ipod/i.test(window.navigator.userAgent || "");
+    const isAndroidCashier = capeTownCashier && /android/i.test(window.navigator.userAgent || "");
     const onInstallReady = (event) => {
       event.preventDefault();
       setInstallEvent(event);
@@ -41,9 +42,9 @@ export default function PwaInstallPrompt({ capeTownCashier = false }) {
 
     window.addEventListener("beforeinstallprompt", onInstallReady);
     window.addEventListener("appinstalled", onInstalled);
-    const iosTimer = isIos
+    const helpTimer = isIos || isAndroidCashier
       ? window.setTimeout(() => {
-          setShowIosHelp(true);
+          setInstallHelp(isIos ? "ios" : "android");
           setShow(true);
         }, 1200)
       : null;
@@ -51,9 +52,9 @@ export default function PwaInstallPrompt({ capeTownCashier = false }) {
     return () => {
       window.removeEventListener("beforeinstallprompt", onInstallReady);
       window.removeEventListener("appinstalled", onInstalled);
-      if (iosTimer) window.clearTimeout(iosTimer);
+      if (helpTimer) window.clearTimeout(helpTimer);
     };
-  }, [dismissKey]);
+  }, [capeTownCashier, dismissKey]);
 
   const dismiss = () => {
     try {
@@ -66,7 +67,6 @@ export default function PwaInstallPrompt({ capeTownCashier = false }) {
 
   const install = async () => {
     if (!installEvent) {
-      setShowIosHelp(true);
       return;
     }
     try {
@@ -89,12 +89,12 @@ export default function PwaInstallPrompt({ capeTownCashier = false }) {
       <div style={styles.copy}>
         <strong style={styles.title}>Install {appName}</strong>
         <span style={styles.text}>
-          {showIosHelp
-            ? "In Safari, tap Share, then Add to Home Screen. Turn on Open as Web App if shown."
-            : "Open from your home screen or desktop."}
+          {installEvent || !installHelp ? "Open from your home screen or desktop."
+            : installHelp === "ios" ? "In Safari, tap Share, then Add to Home Screen. Turn on Open as Web App if shown."
+            : "In Chrome, open the menu and tap Install app or Add to Home screen."}
         </span>
       </div>
-      {!showIosHelp && (
+      {installEvent && (
         <button type="button" onClick={install} style={styles.install}>Install app</button>
       )}
     </aside>

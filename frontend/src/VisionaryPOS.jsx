@@ -6084,7 +6084,6 @@ body{overscroll-behavior:none}
 .emergency-cashier .cape-register-actions .btn,.emergency-cashier .cape-product-search .btn,.emergency-cashier .cape-cart-line .btn{width:auto;flex:0 0 auto}
 .cape-register-content{padding:16px}
 .cape-service h2,.cape-cart h2{font-size:17px;margin:0 0 10px}
-.cape-service-hint{color:var(--muted);font-size:13px;margin:-4px 0 10px}
 .cape-service-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .cape-service-options .btn{height:auto;min-height:60px;font-size:16px;white-space:normal}
 .cape-service-options .dine{background:#e5f4ec;color:#174833;border-color:#a4ccba}
@@ -7784,7 +7783,7 @@ function EmergencyCashier() {
     setAccount(session.account);
     setPending(saved);
     const draft = readCapeCashierSession(requestKey(session.account.id) + ":draft");
-    const nextService = result.takeaway ? draft?.service || "" : "dine_in";
+    const nextService = result.takeaway && draft?.service === "takeaway" ? "takeaway" : "dine_in";
     setService(nextService);
     if (draft?.service === nextService) setCart(draft.cart || {});
     setPayment(draft?.payment === "mpesa_receipt" ? "mpesa_receipt" : "invoice");
@@ -7952,8 +7951,7 @@ function EmergencyCashier() {
       <form className="panel emergency-fields cape-register-content" onSubmit={submit}>
         {pending ? <p>{pending.paymentMethod.startsWith("mpesa_") ? "Checking for a matching M-Pesa payment." : "Retry the pending sale to check whether the server saved it."}</p> : catalog && <>
           {catalog.takeaway && <section className="cape-service" aria-labelledby="cape-service-title">
-            <h2 id="cape-service-title">Choose service</h2>
-            {!service && <p className="cape-service-hint">Select a service to open products, the cart, and payment options.</p>}
+            <h2 id="cape-service-title">Sale service</h2>
             <div className="cape-service-options">
               <button type="button" className="btn dine" aria-pressed={service === "dine_in"} disabled={lines.length > 0 || busy} onClick={() => setService("dine_in")}>Dine in</button>
               <button type="button" className="btn takeaway" aria-pressed={service === "takeaway"} disabled={lines.length > 0 || busy} onClick={() => setService("takeaway")}>Take away</button>
