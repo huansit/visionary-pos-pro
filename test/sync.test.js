@@ -4101,6 +4101,8 @@ test("emergency browser checkout requires active access and saves a sale once", 
   await call("post", "checkout").send({ ...mpesaSale, requestId: "448bd379-e516-4253-b0f0-d5ac75138dd5" }).expect(409)
     .expect(({ body }) => assert.equal(body.error, "emergency_mpesa_mismatch"));
   const promptSale = { ...body, requestId: "a00bcaa1-107f-4c78-8697-ea4edd296092", paymentMethod: "mpesa_prompt" };
+  await call("post", "mpesa-prompt").send({ ...promptSale, phoneNumber: "0712345678" }).expect(410)
+    .expect(({ body }) => assert.equal(body.error, "emergency_mpesa_unavailable"));
   const promptKey = "cape-pos:" + crypto.createHash("sha256").update(cashierId + ":" + promptSale.requestId).digest("hex");
   await call("post", "checkout").send(promptSale).expect(409)
     .expect(({ body }) => assert.equal(body.error, "emergency_mpesa_pending"));

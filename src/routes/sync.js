@@ -6,8 +6,6 @@ import { createHash, randomUUID } from "node:crypto";
 import { isMySql, isPgMem, pool, q, serverNow } from "../db.js";
 import { loadUserSession, requireDevice, requireOwnerOrAdmin } from "../auth.js";
 import { addRealtimeClient, getLatestRealtimeChange, getRealtimeVersion, publishSyncChange } from "../realtime.js";
-import { kopokopoConfigForBranch } from "../services/kopokopo.js";
-import { classifyKopokopoPromptFailure, createTrackedKopokopoIncomingPayment } from "../services/kopokopoIncomingPayments.js";
 
 const router = Router();
 
@@ -755,39 +753,8 @@ const capeTownPromptFailures = {
   kopokopo_prompt_phone: "emergency_mpesa_prompt_phone",
 };
 
-router.post("/emergency-cashier/mpesa-prompt", requireCapeTownCashierAccess, async (req, res, next) => {
-  const body = req.body || {};
-  const rawPhone = typeof body.phoneNumber === "string" ? body.phoneNumber.trim() : "";
-  const phoneNumber = rawPhone.replace(/^0(?=[17]\d{8}$)/, "+254").replace(/^254/, "+254");
-  if (!validCapeTownCart(body) || !/^\+254[17]\d{8}$/.test(phoneNumber)) {
-    return res.status(400).json({ error: "emergency_sale_invalid" });
-  }
-  if (body.serviceType === "takeaway" && !emergencyTakeawayAllowed(req.account)) {
-    return res.status(403).json({ error: "takeaway_cashier_not_enabled" });
-  }
-  try {
-    const config = kopokopoConfigForBranch("b_cpt");
-    if (!config?.enabled) return res.status(409).json({ error: "emergency_mpesa_unavailable" });
-    const { totalCents } = await capeTownSaleLines(q, "b_cpt", body.serviceType, body.items);
-    await createTrackedKopokopoIncomingPayment({
-      idempotencyKey: capeTownPromptKey(req.account, body.requestId), branchId: "b_cpt", amountCents: totalCents,
-      phoneNumber, firstName: body.customerName.trim(), reference: body.requestId,
-      createdBy: req.account.id,
-    }, config);
-    return res.status(202).json({ pending: true });
-  } catch (error) {
-    if (/^emergency_/.test(error.code || "")) return res.status(409).json({ error: error.code });
-    if (error.message === "kopokopo_idempotency_key_reused") return res.status(409).json({ error: "emergency_request_conflict" });
-    if (["kopokopo_branch_till_not_configured", "kopokopo_till_branch_mismatch", "kopokopo_not_configured"].includes(error.message)
-      || [401, 403].includes(Number(error.providerStatus))) {
-      return res.status(409).json({ error: "emergency_mpesa_prompt_setup" });
-    }
-    if (error.providerStatus >= 400 && error.providerStatus < 500) {
-      const reason = capeTownPromptFailures[classifyKopokopoPromptFailure(error.providerMessage)] || "emergency_mpesa_prompt_rejected";
-      return res.status(409).json({ error: reason });
-    }
-    next(error);
-  }
+router.post("/emergency-cashier/mpesa-prompt", requireCapeTownCashierAccess, (_req, res) => {
+  res.status(410).json({ error: "emergency_mpesa_unavailable" });
 });
 
 async function capeTownMpesaTransaction(client, account, requestId, method, reference, totalCents) {

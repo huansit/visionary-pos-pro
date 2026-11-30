@@ -7658,10 +7658,28 @@ export default function VisionPOS({ capeTownCashier = false }) {
     ? <EmergencyCashier /> : <VisionPOSWorkspace />;
 }
 
+const CAPE_CASHIER_SESSION_KEY = "visionpos:cape-town-cashier-session";
+
+function readCapeCashierSession(key) {
+  try { return JSON.parse(sessionStorage.getItem(key) || "null"); }
+  catch (_) { return null; }
+}
+
+function updateCapeCashierSession(key, value) {
+  try {
+    if (value === null) sessionStorage.removeItem(key);
+    else sessionStorage.setItem(key, JSON.stringify(value));
+  } catch (_) {}
+}
+
 function EmergencyCashier() {
   const [loginPin, setLoginPin] = useState("");
   const [mpesaOpen, setMpesaOpen] = useState(false);
   const [newMpesa, setNewMpesa] = useState({ count: 0, latest: null });
+  const [initialSession] = useState(() => readCapeCashierSession(CAPE_CASHIER_SESSION_KEY));
+  const savedSession = useRef(initialSession);
+  const [restoring, setRestoring] = useState(Boolean(initialSession?.sessionToken));
+  const [restoreFailed, setRestoreFailed] = useState(false);
   const [account, setAccount] = useState(null);
   const [token, setToken] = useState("");
   useEffect(() => {
@@ -7701,7 +7719,6 @@ function EmergencyCashier() {
   const [cart, setCart] = useState({});
   const [customer, setCustomer] = useState("");
   const [payment, setPayment] = useState("invoice");
-  const [mpesaPhone, setMpesaPhone] = useState("");
   const [mpesaReference, setMpesaReference] = useState("");
   const [paymentWaiting, setPaymentWaiting] = useState(false);
   const [receipt, setReceipt] = useState(null);
@@ -7758,6 +7775,51 @@ function EmergencyCashier() {
     setCatalog(result);
     return result;
   };
+  const installSession = async (session) => {
+    const saved = readCapeCashierSession(requestKey(session.account.id));
+    const result = await loadCatalog(session.sessionToken);
+    savedSession.current = session;
+    updateCapeCashierSession(CAPE_CASHIER_SESSION_KEY, session);
+    setToken(session.sessionToken);
+    setAccount(session.account);
+    setPending(saved);
+    const draft = readCapeCashierSession(requestKey(session.account.id) + ":draft");
+    const nextService = result.takeaway ? draft?.service || "" : "dine_in";
+    setService(nextService);
+    if (draft?.service === nextService) setCart(draft.cart || {});
+    setPayment(draft?.payment === "mpesa_receipt" ? "mpesa_receipt" : "invoice");
+    setCustomer(draft?.customer || "");
+    setMpesaReference(draft?.reference || "");
+  };
+  const restoreSession = async () => {
+    if (!savedSession.current?.sessionToken || requestInFlight.current) return;
+    requestInFlight.current = true;
+    setRestoring(true);
+    setRestoreFailed(false);
+    setMessage("");
+    try { await installSession(savedSession.current); }
+    catch (error) {
+      if (error.message === "invalid_or_missing_user_session" || error.message === "emergency_access_unavailable") {
+        savedSession.current = null;
+        updateCapeCashierSession(CAPE_CASHIER_SESSION_KEY, null);
+      } else {
+        setRestoreFailed(true);
+      }
+      setMessage(describe(error));
+    } finally { requestInFlight.current = false; setRestoring(false); }
+  };
+  useEffect(() => { void restoreSession(); }, []);
+  useEffect(() => {
+    if (!account) return;
+    updateCapeCashierSession(requestKey(account.id) + ":draft", { service, cart, payment, customer, reference: mpesaReference });
+  }, [account, service, cart, payment, customer, mpesaReference]);
+  const signOut = () => {
+    const sessionToken = token || savedSession.current?.sessionToken;
+    updateCapeCashierSession(CAPE_CASHIER_SESSION_KEY, null);
+    savedSession.current = null;
+    setBusy(true);
+    void authApi("/api/auth/logout", { sessionToken }).catch(() => {}).finally(() => window.location.reload());
+  };
   const login = async (event) => {
     event.preventDefault();
     if (requestInFlight.current) return;
@@ -7768,15 +7830,8 @@ function EmergencyCashier() {
     try {
       const login = await authApi("/api/auth/cape-town-cashier/login", { identifier: fields.get("identifier"), pin: fields.get("pin") });
       if (!login.sessionToken || login.account?.kind !== "cashier") throw new Error("insufficient_role");
-      let saved = null;
-      try { saved = JSON.parse(sessionStorage.getItem(requestKey(login.account.id)) || "null"); } catch (_) {}
-      let result;
-      try { result = await loadCatalog(login.sessionToken); }
-      catch (error) { if (!saved) throw error; }
-      setToken(login.sessionToken);
-      setAccount(login.account);
-      setPending(saved);
-      setService(result?.takeaway ? "" : "dine_in");
+      await installSession({ account: login.account, sessionToken: login.sessionToken });
+      setLoginPin("");
     } catch (error) { setMessage(describe(error)); }
     finally { requestInFlight.current = false; setBusy(false); }
   };
@@ -7800,14 +7855,11 @@ function EmergencyCashier() {
     setPending(body);
     try {
       sessionStorage.setItem(requestKey(account.id), JSON.stringify(body));
-      if (!pending && body.paymentMethod === "mpesa_prompt") {
-        await api("mpesa-prompt", token, { ...body, phoneNumber: mpesaPhone.trim() });
-      }
       const saved = await api("checkout", token, body);
+      updateCapeCashierSession(requestKey(account.id) + ":draft", { service, payment });
       setReceipt({ ...saved, paymentMethod: body.paymentMethod });
       setCart({});
       setCustomer("");
-      setMpesaPhone("");
       setMpesaReference("");
       setPaymentWaiting(false);
       sessionStorage.removeItem(requestKey(account.id));
@@ -7831,6 +7883,16 @@ function EmergencyCashier() {
     const timer = window.setInterval(() => { if (!document.hidden) void retrySale.current?.(); }, 5000);
     return () => window.clearInterval(timer);
   }, [pending, token]);
+  if (restoring || restoreFailed) return <main className="vpos emergency-cashier"><style>{css}</style>
+    <section className="panel cape-register-head" aria-busy={restoring}>
+      <h1>Cape Town Cashier</h1>
+      {restoring ? <p role="status">Refreshing your cashier session…</p> : <>
+        <p role="alert">{message}</p>
+        <button type="button" className="btn" onClick={() => void restoreSession()}>Retry refresh</button>
+        <button type="button" className="btn btn-ghost" disabled={busy} onClick={signOut}>Sign out</button>
+      </>}
+    </section>
+  </main>;
   if (!account) return <main className="vpos cape-login" style={{ "--cape-art": `url("${import.meta.env.BASE_URL}cape-town-lounge.png")` }}><style>{css}</style>
     <div className="cape-login-brand">
       <img className="cape-login-mark" src={import.meta.env.BASE_URL + "cape-town-lounge.png"} alt="Cape Town Lounge" />
@@ -7872,10 +7934,7 @@ function EmergencyCashier() {
           setNewMpesa({ count: 0, latest: null });
         }}>M-Pesa receipts {newMpesa.count > 0 && <span className="cape-mpesa-badge">{newMpesa.count} new</span>}</button>
         {!pending && <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => loadCatalog().then(() => setMessage("")).catch((error) => setMessage(describe(error)))}><RefreshCw /> Refresh stock</button>}
-        <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => {
-          setBusy(true);
-          void authApi("/api/auth/logout", { sessionToken: token }).catch(() => {}).finally(() => window.location.reload());
-        }}><LogOut /> Sign out</button>
+        <button type="button" className="btn btn-ghost" disabled={busy} onClick={signOut}><LogOut /> Sign out</button>
         </div>
       </header>
       {message && <p className="panel cape-sale-feedback" role="alert">{message}</p>}
@@ -7925,23 +7984,15 @@ function EmergencyCashier() {
             {Object.keys(cart).length > 0 && <button type="button" className="btn btn-ghost" onClick={() => setCart({})}>Clear cart</button>}
             <div className="cape-checkout-options" role="group" aria-label="Checkout options">
               <button type="button" className="btn save" aria-pressed={payment === "invoice"} onClick={() => setPayment("invoice")}><strong>Save</strong><small>Unpaid invoice</small></button>
-              <button type="button" className="btn sell" aria-pressed={payment !== "invoice"} onClick={() => {
-                if (payment === "invoice") setPayment("mpesa_prompt");
-              }}><strong>Sell</strong><small>M-Pesa payment</small></button>
+              <button type="button" className="btn sell" aria-pressed={payment !== "invoice"} onClick={() => setPayment("mpesa_receipt")}><strong>Sell</strong><small>M-Pesa payment</small></button>
             </div>
             <label>Customer<input className="input" value={customer} onChange={(event) => setCustomer(event.target.value)}
               required={payment === "invoice"} maxLength={120} placeholder={payment === "invoice" ? "Customer name" : "Walk-in"} /></label>
-            {payment !== "invoice" && <label>M-Pesa payment<select className="select" value={payment} onChange={(event) => setPayment(event.target.value)}>
-              <option value="mpesa_prompt">Send phone prompt</option>
-              <option value="mpesa_receipt">Customer paid via till</option>
-            </select></label>}
-            {payment === "mpesa_prompt" && <label>Customer phone<input className="input" type="tel" required
-              pattern="(?:0|\+?254)[17][0-9]{8}" placeholder="07… or +254…" value={mpesaPhone} onChange={(event) => setMpesaPhone(event.target.value)} /></label>}
-            {payment === "mpesa_receipt" && <label>Last 4 characters of the M-Pesa receipt<input className="input" required
+            {payment === "mpesa_receipt" && <label>Customer paid via till · Last 4 receipt characters<input className="input" required
               pattern="[A-Za-z0-9]{4}" maxLength={4} autoCapitalize="characters" value={mpesaReference}
               onChange={(event) => setMpesaReference(event.target.value.replace(/[^a-z0-9]/gi, "").toUpperCase())} /></label>}
-            <button className={"btn cape-checkout-submit " + (payment === "invoice" ? "save" : "sell")} disabled={busy || !lines.length}>{busy ? "Checking sale…" :
-              (payment === "mpesa_prompt" ? "Send prompt" : payment === "mpesa_receipt" ? "Verify and sell" : "Save") + " · " + fmt(total, "KES")}</button>
+            <button className={"btn cape-checkout-submit " + (payment === "invoice" ? "save" : "sell")} disabled={busy || !lines.length || (payment === "mpesa_receipt" && mpesaReference.length !== 4)}>{busy ? "Checking sale…" :
+              (payment === "mpesa_receipt" ? "Verify and sell" : "Save") + " · " + fmt(total, "KES")}</button>
             </div>
           </div>}
         </>}
