@@ -2599,14 +2599,21 @@ async function runSyncClient(currentData, options = {}) {
   let data = currentData;
   let dataChanged = false;
   const credentialProvision = { ok: 0, failed: 0 };
-  let outbox = await pruneAuthSyncEvents(await loadOutbox());
-  const inventoryRepairPending = await kvGet(INVENTORY_SYNC_REPAIR_KEY) !== INVENTORY_SYNC_REPAIR_VERSION;
-  const settlementRepairPending = await kvGet(INVOICE_SETTLEMENT_REPAIR_KEY) !== INVOICE_SETTLEMENT_REPAIR_VERSION;
+  const [savedOutbox, inventoryVersion, settlementVersion, debtPaymentVersion, lineVoidVersion] = await Promise.all([
+    loadOutbox(),
+    kvGet(INVENTORY_SYNC_REPAIR_KEY),
+    kvGet(INVOICE_SETTLEMENT_REPAIR_KEY),
+    kvGet(CASHIER_DEBT_PAYMENT_REPAIR_KEY),
+    kvGet(INVOICE_LINE_VOID_REPAIR_KEY),
+  ]);
+  let outbox = await pruneAuthSyncEvents(savedOutbox);
+  const inventoryRepairPending = inventoryVersion !== INVENTORY_SYNC_REPAIR_VERSION;
+  const settlementRepairPending = settlementVersion !== INVOICE_SETTLEMENT_REPAIR_VERSION;
   const settlementRepairs = settlementRepairPending ? invoiceSettlementRepairEvents(data) : [];
   const invoicePaymentRepairs = settlementRepairPending ? invoicePaymentRepairEvents(data) : [];
-  const cashierDebtPaymentRepairPending = await kvGet(CASHIER_DEBT_PAYMENT_REPAIR_KEY) !== CASHIER_DEBT_PAYMENT_REPAIR_VERSION;
+  const cashierDebtPaymentRepairPending = debtPaymentVersion !== CASHIER_DEBT_PAYMENT_REPAIR_VERSION;
   const cashierDebtPaymentRepairs = cashierDebtPaymentRepairPending ? cashierDebtPaymentRepairEvents(data) : [];
-  const invoiceLineVoidRepairPending = await kvGet(INVOICE_LINE_VOID_REPAIR_KEY) !== INVOICE_LINE_VOID_REPAIR_VERSION;
+  const invoiceLineVoidRepairPending = lineVoidVersion !== INVOICE_LINE_VOID_REPAIR_VERSION;
   const invoiceLineVoidRepairs = invoiceLineVoidRepairPending ? invoiceLineVoidRepairEvents(data) : [];
   const managementRepairs = [...invoicePaymentRepairs, ...settlementRepairs, ...cashierDebtPaymentRepairs, ...invoiceLineVoidRepairs];
   let managementRepairWarning = "";
@@ -7527,7 +7534,7 @@ export default function VisionPOS() {
     if (refreshRestoredWorkspace) {
       syncInFlightRef.current = true;
       try {
-        const refreshed = await cloudSnapshotData(loaded, { source: "session-restore" });
+        const refreshed = await cloudSnapshotData(loaded, { source: "session-restore", sessionToken: savedSession.sessionToken });
         if (refreshed?.status?.error) throw new Error(refreshed.status.error);
         setData(refreshed.data);
         setRestoringWorkspace(false);
@@ -7739,13 +7746,14 @@ export default function VisionPOS() {
       setSyncing(false);
     }
   };
-  const recoverCloudData = async ({ workspace = false } = {}) => {
+  const recoverCloudData = async ({ workspace = false, sessionToken = session?.sessionToken } = {}) => {
     if (!navigator.onLine || syncInFlightRef.current || !dataRef.current) return;
     syncInFlightRef.current = true;
     if (workspace) setRestoringWorkspace(true);
     setSyncing(true);
     try {
-      const recovered = await cloudSnapshotData({ ...dataRef.current, _sync: await syncStatus() }, { source: "workspace-recovery" });
+      if (workspace && !sessionToken) throw new Error("invalid_or_missing_user_session");
+      const recovered = await cloudSnapshotData(dataRef.current, { source: "workspace-recovery", sessionToken });
       const recoveryError = String(recovered?.status?.error || "");
       if (session && /(?:pull|push)_failed_(?:401|403)|invalid_or_missing_user_session|session_(?:expired|revoked)/i.test(recoveryError)) {
         signOutSession({ sessionToken: session.sessionToken });
@@ -8010,7 +8018,7 @@ export default function VisionPOS() {
         signInSession("admin", emp || null);
         if (emp?.branchId) selectAdminBranch(emp.branchId);
         setTimeout(async () => {
-          await recoverCloudData({ workspace: true });
+          await recoverCloudData({ workspace: true, sessionToken: emp?.sessionToken });
         }, 0);
       }} />}
     </div></div>);
@@ -8064,7 +8072,7 @@ export default function VisionPOS() {
               : <Register key={session.id + ":" + cashierBranch.id} data={data} update={update} online={online} employee={session} branch={cashierBranch} environmentMode={activeEnvironmentMode} />
             : <CloudDataRecovery title="Restoring cashier workspace" message="This device has a valid login, but its local branch catalog is missing. VISIONPOS is syncing from the cloud automatically; use Sync now if it takes more than a few seconds." syncError={syncError} onSync={recoverCloudData} onSignOut={signOutSession} />)}
           {view === "admin" && (restoringWorkspace
-            ? <CloudDataRecovery title="Loading current workspace" message="Your latest cloud workspace is being verified before opening." loading={!syncError} syncError={syncError} onSync={() => recoverCloudData({ workspace: true })} onSignOut={signOutSession} />
+            ? <CloudDataRecovery title="Loading current workspace" message="Your latest cloud workspace is being verified before opening." loading={syncing || !syncError} syncError={syncing ? "" : syncError} onSync={() => recoverCloudData({ workspace: true })} onSignOut={signOutSession} />
             : adminBranch
             ? <AdminWorkspace data={data} update={update} branch={adminBranch} user={session ? session.name : "VISIONPOS Admin"} role={session ? session.role : "Admin"} rights={session ? (session.rights || []) : null} sessionToken={session?.sessionToken || ""} online={online} onSyncNow={runSync} onSyncAll={syncAllCloudSessions} onCleanReset={cleanReset} maintenance={maintenance} onRefreshMaintenance={refreshMaintenance} onRunMaintenance={runMaintenance} environment={environmentInfo} onRefreshEnvironment={() => refreshEnvironment({ session: true })} deviceTheme={deviceTheme} onDeviceThemeChange={selectDeviceTheme} />
             : <CloudDataRecovery title="Restoring admin workspace" message="Your workspace will open after the latest cloud data is verified." syncError={syncError} onSync={() => recoverCloudData({ workspace: true })} onSignOut={signOutSession} />)}
