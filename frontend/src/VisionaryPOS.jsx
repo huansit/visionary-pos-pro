@@ -1,3 +1,4 @@
+import mpesaLogo from "./mpesa-logo.png";
 import { useState, useEffect, useLayoutEffect, useRef, useMemo, useTransition } from "react";
 import { buildReportDocument, ReportPreviewDialog } from "./components/reports/ReportEngine.jsx";
 import { printReport, downloadPDF } from "./services/PrintService.js";
@@ -6133,7 +6134,7 @@ body{overscroll-behavior:none}
 .cape-sales-totals small{color:var(--muted);font-size:12px}
 .cape-sales-totals strong{font-size:14px;overflow-wrap:anywhere}
 
-.cape-invoice-card{min-width:0;display:grid;gap:10px;padding:12px;border:1px solid var(--border);border-radius:12px;background:var(--surface)}
+.cape-invoice-card{min-width:0;display:grid;gap:6px;padding:8px;border:1px solid var(--border);border-radius:12px;background:var(--surface)}
 .cape-invoice-heading{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;align-items:start}
 .cape-invoice-identity,.cape-invoice-totals{display:grid;min-width:0;gap:3px}
 .cape-invoice-identity strong{font-size:15px;overflow-wrap:anywhere}
@@ -6143,17 +6144,13 @@ body{overscroll-behavior:none}
 .cape-invoice-status.paid{background:#e0f3e8;color:#1e543b}
 .cape-invoice-status.due{background:#fff0d9;color:#784614}
 .cape-invoice-actions{display:grid;gap:6px;min-width:0}
-.cape-invoice-actions details{min-width:0}
-.cape-invoice-actions summary{display:flex;align-items:center;gap:8px;min-height:44px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface-2);font-size:13px;font-weight:700;cursor:pointer;list-style:none}
-.cape-invoice-actions summary::-webkit-details-marker{display:none}
-.cape-invoice-actions summary svg:last-child{margin-inline-start:auto;flex-shrink:0}
-.cape-invoice-actions details[open]>summary svg:last-child{transform:rotate(180deg)}
-.cape-invoice-actions .cape-invoice-pay summary{background:#e0f3e8;color:#1e543b;border-color:#b7d7c6}
-.cape-invoice-actions form{display:grid;gap:8px;margin-top:6px;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--surface-2)}
-.cape-invoice-actions form label{display:grid;gap:5px;font-size:13px;font-weight:650}
-.cape-invoice-actions form .input{width:100%;min-width:0;box-sizing:border-box;font-size:16px}
-.cape-invoice-actions form textarea{min-height:72px;resize:vertical}
-.cape-invoice-actions form .btn{min-height:44px;justify-self:start;max-width:100%;white-space:normal}
+.cape-invoice-actions form{display:grid;gap:4px;min-width:0}
+.cape-invoice-action-row{display:flex;align-items:center;gap:5px;min-width:0;padding:3px 5px;border:1px solid var(--border);border-radius:8px;background:var(--surface-2)}
+.cape-invoice-pay .cape-invoice-action-row{background:#e0f3e8;border-color:#b7d7c6;color:#1e543b}
+.cape-invoice-action-row img{width:48px;height:26px;flex:none;object-fit:contain}
+.cape-invoice-action-row label{display:flex;align-items:center;gap:5px;min-width:0;flex:1;font-size:12px;font-weight:650}
+.cape-invoice-action-row .input{flex:1;width:0;min-width:0;min-height:44px;height:44px;padding:4px 6px;box-sizing:border-box;font-size:16px}
+.cape-invoice-action-row .btn{flex:none;min-height:44px;height:44px;padding:4px 8px;font-size:12px}
 .cape-invoice-actions form p{margin:0;font-size:13px}
 .cape-invoice-filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));gap:6px}
 .cape-invoice-filters .select{min-width:0;width:100%;font-size:16px}
@@ -8173,15 +8170,15 @@ function CapeTownVoidRequest({ invoice, token, onRequested }) {
       setMessage("Could not confirm the request. Refresh invoices before retrying.");
     } finally { setBusy(false); }
   };
-  return <details>
-    <summary>Request void <ChevronDown size={16} aria-hidden="true" /></summary>
-    <form onSubmit={submit}>
-      <label>Reason<textarea className="input" value={reason} required minLength={3} maxLength={240}
+  return <form onSubmit={submit} aria-label="Request invoice void">
+    <div className="cape-invoice-action-row">
+      <button className="btn xs btn-ghost" aria-label="Send void request for approval"
+        disabled={busy || reason.trim().length < 3}>{busy ? "Sending…" : "Void"}</button>
+      <label>Reason<input className="input" value={reason} required minLength={3} maxLength={240}
         onChange={(event) => setReason(event.target.value)} /></label>
-      <button className="btn xs btn-ghost" disabled={busy || reason.trim().length < 3}>Send for approval</button>
-      {message && <p role="alert">{message}</p>}
-    </form>
-  </details>;
+    </div>
+    {message && <p role="alert">{message}</p>}
+  </form>;
 }
 
 function CapeTownInvoicePayment({ invoice, token, api, onPaid, onRefresh }) {
@@ -8233,26 +8230,28 @@ function CapeTownInvoicePayment({ invoice, token, api, onPaid, onRefresh }) {
         : "Payment could not be applied. Check the invoice and receipt.");
     } finally { setBusy(false); }
   };
-  return <details className="cape-invoice-pay">
-    <summary><Smartphone size={16} aria-hidden="true" /> Apply M-Pesa payment <ChevronDown size={16} aria-hidden="true" /></summary>
-    <form onSubmit={submit}>
-      <label>Last 4 receipt characters
-        <input className="input" required maxLength={4} value={reference} disabled={busy || Boolean(retry.current)}
-          autoCapitalize="characters" onChange={(event) => {
+  return <form className="cape-invoice-pay" onSubmit={submit} aria-label="Apply M-Pesa payment">
+    <div className="cape-invoice-action-row">
+      <img src={mpesaLogo} alt="M-Pesa" />
+      <label>Code
+        <input className="input" aria-label="Last four M-Pesa receipt characters" required maxLength={4}
+          value={reference} disabled={busy || Boolean(retry.current)} autoCapitalize="characters"
+          onChange={(event) => {
             setPreview(null);
             setMessage("");
             setReference(event.target.value.replace(/[^a-z0-9]/gi, "").toUpperCase());
           }} />
       </label>
-      {match && <p role="status">{fmt(match.paymentCents, "KES")} received · {fmt(balance - match.paymentCents, "KES")} remaining</p>}
-      {message && <p role="alert" className={message === "Used code" ? "cape-used-code" : undefined}>
-        {message === "Used code" && <X size={18} aria-hidden="true" />} {message}
-      </p>}
-      <button className="btn btn-primary" disabled={busy || (!match && !retry.current)}>
-        {busy ? "Applying…" : retry.current ? "Retry payment" : "Confirm payment"}
+      <button className="btn btn-primary" aria-label={retry.current ? "Retry M-Pesa payment" : "Confirm M-Pesa payment"}
+        disabled={busy || (!match && !retry.current)}>
+        {busy ? "Applying…" : retry.current ? "Retry" : "Confirm"}
       </button>
-    </form>
-  </details>;
+    </div>
+    {match && <p role="status">{fmt(match.paymentCents, "KES")} received · {fmt(balance - match.paymentCents, "KES")} remaining</p>}
+    {message && <p role="alert" className={message === "Used code" ? "cape-used-code" : undefined}>
+      {message === "Used code" && <X size={18} aria-hidden="true" />} {message}
+    </p>}
+  </form>;
 }
 
 function CapeTownCashierSales({ token, latestReceipt, businessDays, api, onPaid }) {
