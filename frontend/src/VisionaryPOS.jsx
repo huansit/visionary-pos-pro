@@ -6117,15 +6117,18 @@ body{overscroll-behavior:none}
 .cape-login-mark{display:block;width:min(100%,100dvh);aspect-ratio:1;object-fit:contain;mask-image:radial-gradient(ellipse at center,#000 65%,transparent 100%)}
 .cape-login-stage{display:grid;place-items:center;padding:clamp(20px,5vw,72px);background:linear-gradient(90deg,transparent,#080809c4 45%)}
 .cape-login-card{width:min(100%,460px);padding:clamp(22px,3.5vw,42px);border:1px solid #ddae694a;border-radius:22px;background:#151313;box-shadow:0 28px 72px #0008}
-.cape-login-card h1{margin:8px 0 0;font-size:clamp(28px,3vw,42px);letter-spacing:-.045em;line-height:1.12}
-.cape-login-card .eyebrow{color:#e5b879}
-.cape-login-card p{margin:10px 0 0;color:#c1b5a7;font-size:14px;line-height:1.5}
+.cape-login-card .eyebrow{margin:0;color:#e5b879}
 .cape-login-form{display:grid;gap:16px;margin-top:24px}
 .cape-login-form label{display:grid;gap:7px;color:#f1e4d1;font-size:14px;font-weight:650}
 .cape-login-input{display:flex;align-items:center;gap:10px;min-height:50px;padding:0 12px;border:1px solid #695647;border-radius:11px;background:#0e0c0c;color:#d7ad76}
 .cape-login-input:focus-within{outline:2px solid #f0c487;outline-offset:2px}
 .cape-login-input input{width:100%;min-width:0;min-height:48px;border:0;outline:0;background:transparent;color:#fff8eb;font:inherit;font-size:16px}
 .cape-login-input input:-webkit-autofill{box-shadow:0 0 0 1000px #0e0c0c inset;-webkit-text-fill-color:#fff8eb;caret-color:#fff8eb}
+.cape-pin{position:relative;display:block}
+.cape-pin-cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.cape-pin-card{display:grid;place-items:center;min-height:54px;border:1px solid #695647;border-radius:11px;background:#0e0c0c;color:#f0c487;font-size:22px}
+.cape-pin:focus-within .cape-pin-card.is-current{outline:2px solid #f0c487;outline-offset:2px}
+.cape-pin input{position:absolute;inset:0;width:100%;height:100%;opacity:0;font-size:16px;cursor:text}
 .cape-login-form .btn{min-height:50px;justify-content:center;background:linear-gradient(110deg,#f5d9a4,#dca65e);color:#251709;font-weight:800}
 .cape-login-form .btn:focus-visible{outline:2px solid #fff2d3;outline-offset:3px}
 .cape-login-form [role=alert]{color:#ffc0b9;margin:0}
@@ -7612,6 +7615,7 @@ export default function VisionPOS() {
 }
 
 function EmergencyCashier() {
+  const [loginPin, setLoginPin] = useState("");
   const [account, setAccount] = useState(null);
   const [token, setToken] = useState("");
   const [catalog, setCatalog] = useState(null);
@@ -7726,15 +7730,20 @@ function EmergencyCashier() {
     </div>
     <div className="cape-login-stage">
       <section className="cape-login-card" aria-labelledby="cape-login-title">
-        <div className="eyebrow">Cape Town Cashier</div>
-        <h1 id="cape-login-title">Cashier sign in</h1>
-        <p>Use the employee number and PIN from your cashier app.</p>
+        <h1 className="eyebrow" id="cape-login-title">Cape Town Cashier</h1>
         <form className="cape-login-form" onSubmit={login}>
           <label>Employee number<span className="cape-login-input"><CreditCard aria-hidden="true" size={19} />
             <input name="identifier" required autoComplete="username" maxLength={120} />
           </span></label>
-          <label>PIN<span className="cape-login-input"><Lock aria-hidden="true" size={19} />
-            <input name="pin" type="password" inputMode="numeric" autoComplete="current-password" required pattern="[0-9]{4}" maxLength={4} />
+          <label>PIN<span className="cape-pin">
+            <span className="cape-pin-cards" aria-hidden="true">
+              {[0, 1, 2, 3].map((index) => <span key={index}
+                className={"cape-pin-card" + (index === Math.min(loginPin.length, 3) ? " is-current" : "")}>
+                {loginPin[index] ? "●" : ""}
+              </span>)}
+            </span>
+            <input name="pin" type="password" inputMode="numeric" autoComplete="current-password" required pattern="[0-9]{4}" maxLength={4}
+              value={loginPin} onChange={(event) => setLoginPin(event.target.value.replace(/\D/g, "").slice(0, 4))} />
           </span></label>
           {message && <p role="alert">{message}</p>}
           <button className="btn" disabled={busy}><ShieldCheck aria-hidden="true" size={19} />{busy ? "Signing in…" : "Sign in with PIN"}</button>
