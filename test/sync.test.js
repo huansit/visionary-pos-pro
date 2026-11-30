@@ -4084,8 +4084,8 @@ test("emergency browser checkout requires active access and saves a sale once", 
     .expect(({ body }) => assert.equal(body.error, "emergency_mpesa_pending"));
   await pool.query(
     `INSERT INTO kopokopo_transactions
-      (id, webhook_event_id, reference, reference_last4, amount_cents, currency, status, branch_id)
-     VALUES ($1, $2, $3, 'E128', 2000, 'KES', 'Received', $4)`,
+      (id, webhook_event_id, reference, reference_last4, amount_cents, currency, status, branch_id, payer_name)
+     VALUES ($1, $2, $3, 'E128', 2000, 'KES', 'Received', $4, 'Till Payer')`,
     ["cape-payment-test", "cape-webhook-test", "TESTCAPE128", branchId]
   );
   await pool.query(
@@ -4095,6 +4095,7 @@ test("emergency browser checkout requires active access and saves a sale once", 
   await call("post", "checkout").send(mpesaSale).expect(409)
     .expect(({ body }) => assert.equal(body.error, "emergency_mpesa_ambiguous"));
   await pool.query("DELETE FROM kopokopo_transactions WHERE id = 'cape-duplicate-suffix'");
+  await call("post", "receipt-preview").send({ reference: "E128", totalCents: 2000 }).expect(200).expect({ customerName: "Till Payer" });
   const { body: mpesaReceipt } = await call("post", "checkout").send(mpesaSale).expect(200);
   assert.equal(mpesaReceipt.paidCents, 2000);
   await call("post", "checkout").send(mpesaSale).expect(200).expect(mpesaReceipt);
@@ -4131,11 +4132,20 @@ test("emergency browser checkout requires active access and saves a sale once", 
     } },
   ] }).expect(200).expect(({ body }) => assert.equal(body.accepted.length, 2));
   await call("get", "sales").expect(200).expect(({ body }) => {
+    assert.equal(body.invoices.find((invoice) => invoice.number === mpesaReceipt.number)?.customerName, "Till Payer");
     assert.equal(body.totals.salesCents, 6000);
     assert.equal(body.totals.paidCents, 6000);
     assert.equal(body.totals.debtCents, 2500);
     assert.equal(body.debts[0].id, "cape-sales-debt");
     assert.ok(!body.invoices.some((invoice) => invoice.id === "cape-sales-other-cashier"));
+  });
+  const voidRequest = { invoiceId: "inv-emergency-" + mpesaSale.requestId, reason: "Wrong order" };
+  await call("post", "void-request").send({ ...voidRequest, invoiceId: "cape-sales-other-cashier" }).expect(404);
+  await call("post", "void-request").send(voidRequest).expect(201);
+  await call("post", "void-request").send(voidRequest).expect(409)
+    .expect(({ body }) => assert.equal(body.error, "void_request_already_pending"));
+  await call("get", "sales").expect(200).expect(({ body }) => {
+    assert.equal(body.invoices.find((invoice) => invoice.id === voidRequest.invoiceId)?.voidRequestPending, true);
   });
   const closeId = "cape-cashier-business-day-test";
   const closedAt = Date.now() - 864e5;

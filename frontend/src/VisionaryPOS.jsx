@@ -7719,6 +7719,7 @@ function EmergencyCashier() {
   const [customer, setCustomer] = useState("");
   const [payment, setPayment] = useState("invoice");
   const [mpesaReference, setMpesaReference] = useState("");
+  const [receiptPreview, setReceiptPreview] = useState(null);
   const [paymentWaiting, setPaymentWaiting] = useState(false);
   const [receipt, setReceipt] = useState(null);
   const [message, setMessage] = useState("");
@@ -7769,6 +7770,18 @@ function EmergencyCashier() {
     if (!response.ok) throw Object.assign(new Error(result.error || "request_failed"), { status: response.status });
     return result;
   };
+  useEffect(() => {
+    setReceiptPreview(null);
+    if (!token || pending || payment !== "mpesa_receipt" || mpesaReference.length !== 4 || total <= 0) return;
+    let cancelled = false;
+    api("receipt-preview", token, { reference: mpesaReference, totalCents: total })
+      .then((result) => {
+        if (!cancelled) setReceiptPreview({ reference: mpesaReference, total, name: result.customerName });
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [token, pending, payment, mpesaReference, total]);
+  const payer = receiptPreview?.reference === mpesaReference && receiptPreview.total === total ? receiptPreview : null;
   const loadCatalog = async (sessionToken = token) => {
     const result = await api("catalog", sessionToken);
     setCatalog(result);
@@ -7842,9 +7855,9 @@ function EmergencyCashier() {
   };
   const submit = async (event) => {
     event?.preventDefault();
-    if (requestInFlight.current || (!pending && (!lines.length || lines.length !== Object.keys(cart).length))) return;
+    if (requestInFlight.current || (!pending && (!lines.length || lines.length !== Object.keys(cart).length || (payment === "invoice" && !customer.trim())))) return;
     const body = pending || { requestId: crypto.randomUUID(), serviceType: service, paymentMethod: payment,
-      customerName: customer.trim() || "Walk-in",
+      customerName: payment === "invoice" ? customer.trim() : "Walk-in",
       ...(payment === "mpesa_receipt" ? { reference: mpesaReference.trim().toUpperCase() } : {}),
       items: lines.map(({ productId, qty, priceCents }) => ({ productId, qty, priceCents })) };
     requestInFlight.current = true;
@@ -7984,12 +7997,13 @@ function EmergencyCashier() {
               <button type="button" className="btn save" aria-pressed={payment === "invoice"} onClick={() => setPayment("invoice")}><strong>Save</strong><small>Unpaid invoice</small></button>
               <button type="button" className="btn sell" aria-pressed={payment !== "invoice"} onClick={() => setPayment("mpesa_receipt")}><strong>Sell</strong><small>M-Pesa payment</small></button>
             </div>
-            <label>Customer<input className="input" value={customer} onChange={(event) => setCustomer(event.target.value)}
-              required={payment === "invoice"} maxLength={120} placeholder={payment === "invoice" ? "Customer name" : "Walk-in"} /></label>
+            {payment === "invoice" && <label>Customer name<input className="input" value={customer}
+              onChange={(event) => setCustomer(event.target.value)} required maxLength={120} placeholder="Customer name" /></label>}
             {payment === "mpesa_receipt" && <label>Customer paid via till · Last 4 receipt characters<input className="input" required
               pattern="[A-Za-z0-9]{4}" maxLength={4} autoCapitalize="characters" value={mpesaReference}
               onChange={(event) => setMpesaReference(event.target.value.replace(/[^a-z0-9]/gi, "").toUpperCase())} /></label>}
-            <button className={"btn cape-checkout-submit " + (payment === "invoice" ? "save" : "sell")} disabled={busy || !lines.length || (payment === "mpesa_receipt" && mpesaReference.length !== 4)}>{busy ? "Checking sale…" :
+            {payment === "mpesa_receipt" && payer && <p role="status">{payer.name ? "Customer · " + payer.name : "The receipt has no payer name."}</p>}
+            <button className={"btn cape-checkout-submit " + (payment === "invoice" ? "save" : "sell")} disabled={busy || !lines.length || (payment === "invoice" ? !customer.trim() : mpesaReference.length !== 4)}>{busy ? "Checking sale…" :
               (payment === "mpesa_receipt" ? "Verify and sell" : "Save") + " · " + fmt(total, "KES")}</button>
             </div>
           </div>}
@@ -8028,6 +8042,45 @@ function CapeTownBusinessDayFilter({ businessDays = [], value, onChange, include
       <option value="last-24h">Last 24 hours</option><option value="last-7d">Last 7 days</option>
     </optgroup>}
   </select>;
+}
+
+function CapeTownVoidRequest({ invoice, token, onRequested }) {
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  if (invoice.voidRequestPending) return <small>Void request pending approval</small>;
+  if (["Voided", "Write off"].includes(invoice.status)) return null;
+  const submit = async (event) => {
+    event.preventDefault();
+    if (busy || reason.trim().length < 3) return;
+    setBusy(true);
+    setMessage("");
+    try {
+      const response = await syncFetch(syncConfig().apiBaseUrl + "/api/sync/emergency-cashier/void-request", {
+        method: "POST", headers: { "X-Session-Token": token, "Content-Type": "application/json" },
+        body: JSON.stringify({ invoiceId: invoice.id, reason: reason.trim() }),
+      });
+      const result = await response.json();
+      if (response.ok || result.error === "void_request_already_pending") {
+        onRequested(invoice.id);
+        return;
+      }
+      setMessage(result.error === "paid_invoice_requires_refund"
+        ? "Ask a supervisor to review the payment and refund before voiding."
+        : "Could not request a void. Refresh invoices and try again.");
+    } catch {
+      setMessage("Could not confirm the request. Refresh invoices before retrying.");
+    } finally { setBusy(false); }
+  };
+  return <details>
+    <summary>Request void</summary>
+    <form onSubmit={submit}>
+      <label>Reason<textarea className="input" value={reason} required minLength={3} maxLength={240}
+        onChange={(event) => setReason(event.target.value)} /></label>
+      <button className="btn xs btn-ghost" disabled={busy || reason.trim().length < 3}>Send for approval</button>
+      {message && <p role="alert">{message}</p>}
+    </form>
+  </details>;
 }
 
 function CapeTownCashierSales({ token, latestReceipt, businessDays }) {
@@ -8085,7 +8138,13 @@ function CapeTownCashierSales({ token, latestReceipt, businessDays }) {
         {entries.map((invoice) => <div className="cape-mpesa-row" key={invoice.id}>
           <div><strong>{invoice.number}</strong><small>{invoice.customerName} · {dt(invoice.ts)}</small></div>
           <div className="cape-mpesa-amount"><strong>{fmt(invoice.totalCents, "KES")}</strong>
-            <small>{invoice.status}{invoice.outstandingCents > 0 ? " · " + fmt(invoice.outstandingCents, "KES") + " due" : ""}</small></div>
+            <small>{invoice.status}{invoice.outstandingCents > 0 ? " · " + fmt(invoice.outstandingCents, "KES") + " due" : ""}</small>
+            <CapeTownVoidRequest invoice={invoice} token={token} onRequested={(id) => {
+              const markPending = (entry) => entry.id === id ? { ...entry, voidRequestPending: true } : entry;
+              setData((current) => current && { ...current, invoices: current.invoices?.map(markPending), debts: current.debts?.map(markPending) });
+              setRefresh((value) => value + 1);
+            }} />
+          </div>
         </div>)}
       </div> : <p>{view === "debts" ? "No outstanding debts." : entries ? "No invoices found." : "Loading invoices…"}</p>)}
     </> : <p role="status">Loading sales…</p>}

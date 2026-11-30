@@ -630,6 +630,7 @@ router.get("/emergency-cashier/sales", requireCapeTownCashierAccess, async (req,
       const entry = {
         id: row.id, number: invoice.number || invoice.receiptNo || row.id, customerName: invoice.customerName || "Walk-in",
         ts, serviceType: invoice.serviceType, totalCents, paidCents, outstandingCents,
+        voidRequestPending: Boolean(voidState.pending),
         status: voided ? "Voided" : writtenOff ? "Write off" : outstandingCents === 0 ? "Paid" : isDebt ? "Debt" : paidCents > 0 ? "Partly paid" : "Unpaid",
       };
       const inPeriod = day === "all" || (day === "current" ? ts > (lastClose || 0) : ts > period.startedAt && ts <= period.endedAt);
@@ -757,7 +758,7 @@ router.post("/emergency-cashier/mpesa-prompt", requireCapeTownCashierAccess, (_r
   res.status(410).json({ error: "emergency_mpesa_unavailable" });
 });
 
-async function capeTownMpesaTransaction(client, account, requestId, method, reference, totalCents) {
+async function capeTownMpesaTransaction(client, account, requestId, method, reference, totalCents, allocate = true) {
   let transactionId;
   if (method === "mpesa_prompt") {
     const { rows: [prompt] } = await client.query(
@@ -779,8 +780,8 @@ async function capeTownMpesaTransaction(client, account, requestId, method, refe
     : "UPPER(reference) = $1";
   const params = isSuffix ? [reference, totalCents, new Date(Date.now() - 24 * 60 * 60_000)] : [transactionId || reference];
   const { rows } = await client.query(
-    `SELECT id, webhook_event_id, amount_cents, allocated_cents, currency, status, reversed_at, purpose
-       FROM kopokopo_transactions WHERE branch_id = 'b_cpt' AND ${condition} FOR UPDATE`,
+    `SELECT id, webhook_event_id, amount_cents, allocated_cents, currency, status, reversed_at, purpose, payer_name
+       FROM kopokopo_transactions WHERE branch_id = 'b_cpt' AND ${condition}${allocate ? " FOR UPDATE" : ""}`,
     params
   );
   if (!rows.length) throw syncEventError("emergency_mpesa_pending");
@@ -795,12 +796,66 @@ async function capeTownMpesaTransaction(client, account, requestId, method, refe
   if (webhook?.topic && !["buygoods_transaction_received", "b2b_transaction_received"].includes(String(webhook.topic).toLowerCase())) {
     throw syncEventError("emergency_mpesa_mismatch");
   }
+  if (!allocate) return transaction;
   const saved = await client.query(
     `UPDATE kopokopo_transactions SET allocated_cents = $2, updated_at = ${isMySql ? "NOW()" : "now()"}
        WHERE id = $1 AND allocated_cents = 0 AND reversed_at IS NULL`, [transaction.id, totalCents]);
   if (saved.rowCount !== 1) throw syncEventError("emergency_mpesa_mismatch");
-  return transaction.id;
+  return transaction;
 }
+
+router.post("/emergency-cashier/receipt-preview", requireCapeTownCashierAccess, async (req, res, next) => {
+  const { reference, totalCents } = req.body || {};
+  if (typeof reference !== "string" || !/^[A-Z0-9]{4}$/.test(reference)
+    || !Number.isSafeInteger(totalCents) || totalCents <= 0) {
+    return res.status(400).json({ error: "emergency_sale_invalid" });
+  }
+  try {
+    const receipt = await capeTownMpesaTransaction({ query: q }, req.account, null, "mpesa_receipt", reference, totalCents, false);
+    res.json({ customerName: receipt.payer_name?.trim().slice(0, 120) || "" });
+  } catch (error) {
+    if (/^emergency_mpesa_/.test(error.code || "")) return res.status(409).json({ error: error.code });
+    next(error);
+  }
+});
+
+router.post("/emergency-cashier/void-request", requireCapeTownCashierAccess, async (req, res, next) => {
+  const { invoiceId, reason } = req.body || {};
+  if (typeof invoiceId !== "string" || !invoiceId || invoiceId.length > 180
+    || typeof reason !== "string" || reason.trim().length < 3 || reason.length > 240) {
+    return res.status(400).json({ error: "void_reason_required" });
+  }
+  let client;
+  try {
+    client = await pool.connect();
+    const result = await checkoutTransaction(client, "b_cpt", async () => {
+      if (!emergencyAccess(await emergencyBranch(client.query.bind(client)), req.account, req.capeTownGrant)) {
+        throw syncEventError("emergency_access_unavailable");
+      }
+      const invoice = await existingEvent(client, invoiceId);
+      const payload = recordPayload(invoice?.payload);
+      if (invoice?.type !== "invoice" || invoice.branch_id !== "b_cpt" || payload?.cashierId !== req.account.id) {
+        throw syncEventError("invoice_not_found");
+      }
+      if (payload.archived || ["void", "voided", "cancelled", "canceled"].includes(String(payload.status).toLowerCase())) {
+        throw syncEventError("invoice_already_voided");
+      }
+      const id = "void-request-" + randomUUID();
+      return processInvoiceVoidEvent(client, { id, branchId: "b_cpt", clientTs: Date.now(),
+        payload: { id, invoiceId, reason } }, "invoiceVoidRequest", req, null, serverNow());
+    });
+    publishSyncChange({ sourceDeviceId: syncActorId(req), branchId: "b_cpt", branchIds: ["b_cpt"],
+      cursor: result.ts, accepted: 1, types: ["invoiceVoidRequest"] });
+    res.status(201).json({ id: result.id });
+  } catch (error) {
+    if (error.code === "invoice_not_found") return res.status(404).json({ error: error.code });
+    if (error.code === "emergency_access_unavailable") return res.status(403).json({ error: error.code });
+    if (["invoice_already_voided", "void_request_already_pending", "paid_invoice_requires_refund"].includes(error.code)) {
+      return res.status(409).json({ error: error.code });
+    }
+    next(error);
+  } finally { client?.release(); }
+});
 
 router.post("/emergency-cashier/checkout", requireEmergencyCashier, async (req, res, next) => {
   const branchId = "b_cpt";
@@ -834,11 +889,13 @@ router.post("/emergency-cashier/checkout", requireEmergencyCashier, async (req, 
       }
       const { lines, totalCents } = await capeTownSaleLines(query, branchId, serviceType, items);
       const mpesa = paymentMethod.startsWith("mpesa_");
-      const transactionId = mpesa ? await capeTownMpesaTransaction(client, req.account, requestId, paymentMethod, reference, totalCents) : null;
+      const transaction = mpesa ? await capeTownMpesaTransaction(client, req.account, requestId, paymentMethod, reference, totalCents) : null;
+      const transactionId = transaction?.id;
+      const invoiceCustomerName = transaction?.payer_name?.trim().slice(0, 120) || customerName.trim();
       const ts = serverNow();
       const paidCents = paymentMethod === "invoice" ? 0 : totalCents;
       const { event, number } = await assignInvoiceNumber(client, {
-        id, branchId, clientTs: ts, payload: { id, branchId, ts, date: businessDateValue(ts), serviceType, customerName: customerName.trim(),
+        id, branchId, clientTs: ts, payload: { id, branchId, ts, date: businessDateValue(ts), serviceType, customerName: invoiceCustomerName,
           cashierId: req.account.id, cashier: req.account.name, items: lines, totalCents, paidCents,
           method: mpesa ? "M-Pesa" : paymentMethod === "cash" ? "Cash" : "Invoice", source: "emergency_browser", emergencyRequestHash: fingerprint },
       });
