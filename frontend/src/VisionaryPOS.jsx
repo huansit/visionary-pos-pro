@@ -7714,6 +7714,8 @@ export default function VisionPOS({ capeTownCashier = false }) {
 }
 
 const CAPE_CASHIER_SESSION_KEY = "visionpos:cape-town-cashier-session";
+const CAPE_CASHIER_IDLE_MS = 10 * 60_000;
+const CAPE_CASHIER_REFRESH_MS = 60_000;
 
 function readCapeCashierSession(key) {
   try { return JSON.parse(sessionStorage.getItem(key) || "null"); }
@@ -7734,10 +7736,12 @@ function EmergencyCashier() {
   const allocatedAlertIds = useRef(new Set());
   const [initialSession] = useState(() => readCapeCashierSession(CAPE_CASHIER_SESSION_KEY));
   const savedSession = useRef(initialSession);
+  const catalogRequestId = useRef(0);
   const [restoring, setRestoring] = useState(Boolean(initialSession?.sessionToken));
   const [restoreFailed, setRestoreFailed] = useState(false);
   const [account, setAccount] = useState(null);
   const [token, setToken] = useState("");
+  const [accessExpiresAt, setAccessExpiresAt] = useState(Number(initialSession?.expiresAt) || 0);
   useEffect(() => {
     if (!token) return;
     const seen = new Set();
@@ -7845,29 +7849,51 @@ function EmergencyCashier() {
   }, [token, pending, payment, mpesaReference, total]);
   const payer = receiptPreview?.reference === mpesaReference && receiptPreview.total === total ? receiptPreview : null;
   const partialPayment = payment === "mpesa_receipt" && payer?.paymentCents > 0 && payer.paymentCents < total;
-  const loadCatalog = async (sessionToken = token) => {
+  const loadCatalog = async (sessionToken = token, background = false) => {
+    const requestId = ++catalogRequestId.current;
     const result = await api("catalog", sessionToken);
+    if (background && (catalogRequestId.current !== requestId || requestInFlight.current
+      || savedSession.current?.sessionToken !== sessionToken)) return result;
+    const expiresAt = Number(result.expiresAt) || 0;
+    setAccessExpiresAt(expiresAt);
+    if (savedSession.current?.sessionToken === sessionToken) {
+      savedSession.current = { ...savedSession.current, expiresAt };
+      updateCapeCashierSession(CAPE_CASHIER_SESSION_KEY, savedSession.current);
+    }
     setCatalog(result);
     return result;
   };
   const installSession = async (session) => {
     const saved = readCapeCashierSession(requestKey(session.account.id));
     const result = await loadCatalog(session.sessionToken);
-    savedSession.current = session;
-    updateCapeCashierSession(CAPE_CASHIER_SESSION_KEY, session);
+    savedSession.current = { ...session, expiresAt: Number(result.expiresAt) || 0, lastActivityAt: session.lastActivityAt || Date.now() };
+    updateCapeCashierSession(CAPE_CASHIER_SESSION_KEY, savedSession.current);
     setToken(session.sessionToken);
     setAccount(session.account);
     setPending(saved);
     const draft = readCapeCashierSession(requestKey(session.account.id) + ":draft");
     const nextService = result.takeaway && draft?.service === "takeaway" ? "takeaway" : "dine_in";
     setService(nextService);
-    if (draft?.service === nextService) setCart(draft.cart || {});
+    setCart(draft?.service === nextService ? draft.cart || {} : {});
+    setReceipt(null);
+    setPaymentWaiting(false);
+    setQuery("");
     setPayment(draft?.payment === "mpesa_receipt" ? "mpesa_receipt" : "invoice");
     setCustomer(draft?.customer || "");
     setMpesaReference(draft?.reference || "");
   };
   const restoreSession = async () => {
     if (!savedSession.current?.sessionToken || requestInFlight.current) return;
+    const saved = savedSession.current;
+    if (saved.lastActivityAt && Date.now() - saved.lastActivityAt >= CAPE_CASHIER_IDLE_MS) {
+      savedSession.current = null;
+      updateCapeCashierSession(CAPE_CASHIER_SESSION_KEY, null);
+      setRestoring(false);
+      setRestoreFailed(false);
+      setMessage("Signed out after 10 minutes of inactivity.");
+      void authApi("/api/auth/logout", { sessionToken: saved.sessionToken }).catch(() => {});
+      return;
+    }
     requestInFlight.current = true;
     setRestoring(true);
     setRestoreFailed(false);
@@ -7883,7 +7909,96 @@ function EmergencyCashier() {
       setMessage(describe(error));
     } finally { requestInFlight.current = false; setRestoring(false); }
   };
-  useEffect(() => { void restoreSession(); }, []);
+  useEffect(() => {
+    if (initialSession?.expiresAt && Number(initialSession.expiresAt) <= Date.now()) {
+      savedSession.current = null;
+      updateCapeCashierSession(CAPE_CASHIER_SESSION_KEY, null);
+      setRestoring(false);
+      setMessage("Cashier access expired. Sign in again when access is enabled.");
+      return;
+    }
+    void restoreSession();
+  }, []);
+
+  useEffect(() => {
+    if (!restoreFailed) return;
+    const retry = () => { if (!document.hidden && navigator.onLine) void restoreSession(); };
+    window.addEventListener("online", retry);
+    return () => window.removeEventListener("online", retry);
+  }, [restoreFailed]);
+
+  useEffect(() => {
+    if (!token) return;
+    let timer;
+    let refreshing = false;
+    let stopped = false;
+    const endSession = (message) => {
+      if (savedSession.current?.sessionToken !== token) return;
+      updateCapeCashierSession(CAPE_CASHIER_SESSION_KEY, null);
+      savedSession.current = null;
+      setToken("");
+      setAccount(null);
+      setCatalog(null);
+      setPending(null);
+      setReceipt(null);
+      setCart({});
+      setScanner(false);
+      setMpesaOpen(false);
+      setNewMpesa([]);
+      allocatedAlertIds.current.clear();
+      setMessage(message);
+      void authApi("/api/auth/logout", { sessionToken: token }).catch(() => {});
+    };
+    const checkDeadline = () => {
+      window.clearTimeout(timer);
+      const session = savedSession.current;
+      if (session?.sessionToken !== token) return false;
+      const now = Date.now();
+      const idleDeadline = session.lastActivityAt + CAPE_CASHIER_IDLE_MS;
+      const expiry = accessExpiresAt || Infinity;
+      if (now >= expiry) {
+        endSession("Cashier access expired. Sign in again when access is enabled.");
+        return false;
+      }
+      if (now >= idleDeadline) {
+        endSession("Signed out after 10 minutes of inactivity.");
+        return false;
+      }
+      timer = window.setTimeout(checkDeadline, Math.min(expiry, idleDeadline) - now);
+      return true;
+    };
+    const activity = (event) => {
+      if (!event.isTrusted || document.hidden || !checkDeadline()) return;
+      savedSession.current.lastActivityAt = Date.now();
+      updateCapeCashierSession(CAPE_CASHIER_SESSION_KEY, savedSession.current);
+      checkDeadline();
+    };
+    const refresh = async () => {
+      if (!checkDeadline() || document.hidden || !navigator.onLine || refreshing || requestInFlight.current) return;
+      refreshing = true;
+      try { await loadCatalog(token, true); }
+      catch (error) {
+        if (!stopped && ["invalid_or_missing_user_session", "emergency_access_unavailable"].includes(error.message)) {
+          endSession(describe(error));
+        }
+      } finally { refreshing = false; }
+    };
+    checkDeadline();
+    const interval = window.setInterval(refresh, CAPE_CASHIER_REFRESH_MS);
+    const activityEvents = ["pointerdown", "keydown", "input", "wheel"];
+    const resumeEvents = ["focus", "pageshow", "online"];
+    for (const event of activityEvents) document.addEventListener(event, activity, { passive: true });
+    for (const event of resumeEvents) window.addEventListener(event, refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+      window.clearInterval(interval);
+      for (const event of activityEvents) document.removeEventListener(event, activity);
+      for (const event of resumeEvents) window.removeEventListener(event, refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [token, accessExpiresAt]);
   useEffect(() => {
     if (!account) return;
     updateCapeCashierSession(requestKey(account.id) + ":draft", { service, cart, payment, customer, reference: mpesaReference });
@@ -7962,7 +8077,9 @@ function EmergencyCashier() {
         setPending(null);
         if (error.message !== "emergency_mpesa_used") await loadCatalog().catch(() => setCatalog(null));
       }
-      setMessage(error.message === "emergency_mpesa_used" ? "" : describe(error));
+      if (savedSession.current?.sessionToken === token) {
+        setMessage(error.message === "emergency_mpesa_used" ? "" : describe(error));
+      }
     } finally { requestInFlight.current = false; setBusy(false); }
   };
   useEffect(() => { retrySale.current = submit; });
