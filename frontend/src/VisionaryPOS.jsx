@@ -3253,7 +3253,7 @@ function stockCountSessionDevice(session) {
 function createStockCountSession(data, branchId, operator) {
   const ts = now();
   const externalLoanQtyByProduct = externalLoanOutstandingByProduct(data, branchId);
-  const items = branchProductsUnique(data, branchId).map((product) => ({
+  const items = branchProductsUnique(data, branchId).filter(productIsEnabled).map((product) => ({
     productId: product.id,
     expectedQty: productOnHand(data, product, branchId),
     externalLoanQty: externalLoanQtyByProduct.get(product.id) || 0,
@@ -3406,7 +3406,7 @@ function stockCountRows(data, session, lookup, cachedSales) {
   const productsById = new Map((data?.products || []).map((p) => [p.id, p]));
   const externalLoanQtyByProduct = externalLoanOutstandingByProduct(data, session.branchId);
   const salesByProduct = cachedSales ?? salesSinceStockCount(data, session);
-  return (session.items || []).map((item) => {
+  return (session.items || []).filter((item) => productIsEnabled(productsById.get(item.productId))).map((item) => {
     const product = productsById.get(item.productId);
     const expectedQty = Number(item.expectedQty) || 0;
     const countedRaw = item.countedQty === null || item.countedQty === undefined || item.countedQty === "" ? null : Number(item.countedQty);
@@ -3437,10 +3437,9 @@ function stockCountRows(data, session, lookup, cachedSales) {
       commitDelta: finalQty === null ? 0 : finalQty - liveQty,
       valueImpact: countedQty === null ? 0 : (countedQty - expectedAfterExternalLoans) * branchInventoryCostCents(data, product, session.branchId),
     };
-  }).filter((row) => row.product);
+  });
 }
-function stockCountProgress(session) {
-  const items = session?.items || [];
+function stockCountProgress(items) {
   const counted = items.filter((item) => item.countedQty !== null && item.countedQty !== undefined && item.countedQty !== "").length;
   return { counted, total: items.length, percent: items.length ? Math.round((counted / items.length) * 100) : 0 };
 }
@@ -13860,18 +13859,18 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow, onOpenStockFile
     ? salesSinceStockCount(data, { branchId: countBranchId, snapshotAt })
     : null, [data.stockMovements, countBranchId, snapshotAt]);
   const rows = useMemo(() => stockCountRows(data, session, liveStock, salesByProduct),
-    [session, liveStock, salesByProduct, data.purchases, data.externalStockLoans, data.externalStockLoanReturns]);
+    [session, liveStock, salesByProduct, data.products, data.purchases, data.externalStockLoans, data.externalStockLoanReturns]);
   const externalLoanQtyByProduct = useMemo(
     () => externalLoanOutstandingByProduct(data, bId),
     [data.externalStockLoans, data.externalStockLoanReturns, bId]
   );
   const externalLoanUnits = [...externalLoanQtyByProduct.values()].reduce((sum, qty) => sum + qty, 0);
   const externalLoanProducts = externalLoanQtyByProduct.size;
-  const progress = stockCountProgress(session);
+  const progress = stockCountProgress(rows);
   const uniqueProducts = useMemo(() => branchProductsUnique(data, bId), [data.products, bId]);
   const templateProducts = useMemo(() => templateOpen
-    ? sortProductsAZ(uniqueProducts.filter((product) => productIsEnabled(product) || liveStock(product) > 0))
-    : [], [templateOpen, uniqueProducts, liveStock]);
+    ? sortProductsAZ(uniqueProducts.filter(productIsEnabled))
+    : [], [templateOpen, uniqueProducts]);
   const templateTerm = templateSearch.trim().toLowerCase();
   const filteredTemplateProducts = templateProducts.filter((product) => !templateTerm || product.name.toLowerCase().includes(templateTerm));
   const selectedTemplateProducts = templateProducts.filter((product) => templateSelectedIds.includes(product.id));
@@ -13949,6 +13948,10 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow, onOpenStockFile
       return;
     }
     const next = createStockCountSession(data, bId, operator);
+    if (!next.items.length) {
+      setScanMsg("No active products are available to count.");
+      return;
+    }
     upsertSession(next);
     setReport(null);
     setScanMsg(next.code + " started. Expected quantities are now frozen.");
@@ -13968,7 +13971,9 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow, onOpenStockFile
     stockCountSessions: (current.stockCountSessions || []).map((entry) => {
       if (entry.id !== session?.id || entry.status !== "open") return entry;
       const item = entry.items?.find((row) => row.productId === productId);
-      return item ? updateStockCountSessionItem(entry, productId, calculate(item.countedQty), operator) : entry;
+      return item && productIsEnabled(current.products.find((product) => product.id === productId))
+        ? updateStockCountSessionItem(entry, productId, calculate(item.countedQty), operator)
+        : entry;
     }),
   }));
   const setCount = (productId, raw) => {
@@ -13979,6 +13984,10 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow, onOpenStockFile
   };
   const commitSession = async (confirmed = false) => {
     if (!session || session.status !== "open") return;
+    if (!progress.total) {
+      setScanMsg("This session has no active products to commit. Cancel it to start a new count.");
+      return;
+    }
     if (progress.counted !== progress.total) {
       setScanMsg("Count every product before committing. " + (progress.total - progress.counted) + " item(s) remain.");
       return;
@@ -14168,7 +14177,7 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow, onOpenStockFile
       return false;
     }
     const item = (session.items || []).find((x) => x.productId === hit.product.id);
-    if (!item) {
+    if (!item || !productIsEnabled(hit.product)) {
       setScanMsg(hit.name + " is not part of this session snapshot.");
       appendBarcodeScanLog({ barcode, status: "stock:not_in_session", productId: hit.product.id });
       return false;
@@ -14198,7 +14207,7 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow, onOpenStockFile
       return false;
     }
     const item = (session.items || []).find((entry) => entry.productId === hit.product.id);
-    if (!item) {
+    if (!item || !productIsEnabled(hit.product)) {
       setScanMsg(hit.name + " is not part of this session snapshot.");
       appendBarcodeScanLog({ barcode, status: "stock_camera:not_in_session", productId: hit.product.id });
       return false;
@@ -14763,7 +14772,7 @@ function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, o
     [data.externalStockLoans, data.externalStockLoanReturns, bId]
   );
   const liveStock = useCountStockLookup(data, bId);
-  const products = useMemo(() => sortProductsAZ(branchProductsUnique(data, bId)), [data.products, bId]);
+  const products = useMemo(() => sortProductsAZ(branchProductsUnique(data, bId).filter(productIsEnabled)), [data.products, bId]);
   const term = q.trim().toLowerCase();
   const countBarcode = term ? findBarcodeCatalogEntry(data, term) : null;
   const matches = term ? products.filter((p) => (
@@ -14793,12 +14802,13 @@ function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, o
   const externalLoanUnits = [...externalLoanQtyByProduct.values()].reduce((sum, qty) => sum + qty, 0);
 
   const persistDraftCount = (productId, countedQty) => update((d) => {
+    const product = d.products.find((entry) => entry.id === productId);
+    if (!productIsEnabled(product)) return d;
     const sessions = d.stockCountSessions || [];
     const existing = activeQuickInventoryDraft(sessions, bId);
     const base = existing || createQuickInventoryDraft({ id: uid("qid"), branchId: bId, operator, startedOnDevice: stockCountDeviceLabel(), timestamp: now() });
-    const product = products.find((entry) => entry.id === productId);
     const value = typeof countedQty === "function" ? countedQty(quickInventoryDraftCounts(base)[productId]) : countedQty;
-    const next = updateQuickInventoryDraftCount(base, productId, value, operator, now(), product ? liveStock(product) : 0, externalLoanQtyByProduct.get(productId) || 0);
+    const next = updateQuickInventoryDraftCount(base, productId, value, operator, now(), liveStock(product), externalLoanQtyByProduct.get(productId) || 0);
     return {
       ...d,
       stockCountSessions: existing
@@ -14847,6 +14857,10 @@ function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, o
       appendBarcodeScanLog({ barcode, status: hit?.unavailable ? "quick_inventory:branch_unavailable" : "quick_inventory:not_found" });
       return false;
     }
+    if (!productIsEnabled(hit.product)) {
+      setMessage(hit.name + " is disabled.");
+      return false;
+    }
     persistDraftCount(hit.product.id, (previous) => (parseInt(previous, 10) || 0) + 1);
     setMessage("Counted " + hit.name + ". Scan again to increase its physical count.");
     appendBarcodeScanLog({ barcode, status: "quick_inventory:counted", productId: hit.product.id });
@@ -14868,6 +14882,10 @@ function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, o
     if (!hit || hit.unavailable) {
       setMessage(hit?.message || "Barcode not found: " + barcode);
       appendBarcodeScanLog({ barcode, status: hit?.unavailable ? "quick_inventory_camera:branch_unavailable" : "quick_inventory_camera:not_found" });
+      return false;
+    }
+    if (!productIsEnabled(hit.product)) {
+      setMessage(hit.name + " is disabled.");
       return false;
     }
     setQ(hit.name);

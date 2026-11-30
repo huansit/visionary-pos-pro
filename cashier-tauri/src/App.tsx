@@ -2961,12 +2961,14 @@ function SupervisorStockCountView({
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [sessionStartedAt] = useState(() => Date.now());
+  const activeProducts = useMemo(() => products.filter((product) =>
+    !["disabled", "inactive", "deleted"].includes(String(product.status || "active").trim().toLowerCase())), [products]);
   const filteredProducts = useMemo(() => {
     const term = normalize(query);
-    return products.filter((product) => !term || [product.name, product.sku, product.barcode, ...(product.barcodes || [])]
+    return activeProducts.filter((product) => !term || [product.name, product.sku, product.barcode, ...(product.barcodes || [])]
       .filter(Boolean).some((value) => normalize(String(value)).includes(term)));
-  }, [products, query]);
-  const productsById = useMemo(() => new Map(products.map((product) => [product.id, product])), [products]);
+  }, [activeProducts, query]);
+  const productsById = useMemo(() => new Map(activeProducts.map((product) => [product.id, product])), [activeProducts]);
   const countRows = Object.entries(counts).flatMap(([productId, raw]) => {
     const product = productsById.get(productId);
     const countedQty = Number(raw);
