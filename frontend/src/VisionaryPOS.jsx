@@ -4253,9 +4253,12 @@ function saleMoveRecognized(data, move) {
   if (!saleMoveOperational(data, move)) return false;
   return invRecognized(inv, data);
 }
+const REORDER_DEMAND_DAYS = 30;
+
 function buildStockMovementAnalysis(data, analysisDays = 28, options = {}) {
   const activeBranches = (data.branches || []).filter((entry) => entry.active !== false);
-  const cutoff = now() - analysisDays * 86400000;
+  const end = now();
+  const cutoff = end - analysisDays * 86400000;
   const productById = new Map((data.products || []).map((entry) => [entry.id, entry]));
   const soldByKey = new Map();
   const pendingIncomingByKey = new Map();
@@ -4265,7 +4268,9 @@ function buildStockMovementAnalysis(data, analysisDays = 28, options = {}) {
     .filter(Boolean));
 
   (data.stockMovements || []).forEach((movement) => {
-    if (saleMoveAccountingTs(data, movement) < cutoff || !isInvoiceSaleMovement(movement) || !saleMoveOperational(data, movement)) return;
+    if (!isInvoiceSaleMovement(movement) || !saleMoveOperational(data, movement)) return;
+    const issuedAt = saleMoveAccountingTs(data, movement);
+    if (!(issuedAt >= cutoff && issuedAt <= end)) return;
     const product = productById.get(movement.productId);
     if (!product) return;
     const key = `${productDedupeKey(product)}:${movement.branchId}`;
@@ -15892,14 +15897,13 @@ function PurchasesTab({ data, update, branch, isAdmin, actor, onNavigate, onSync
   };
   const [plan, setPlan] = useState(null);
   const [planBranch, setPlanBranch] = useState(defaultPurchaseBranch);
-  const [planCoverWeeks, setPlanCoverWeeks] = useState(2);
+  const [planCoverWeeks, setPlanCoverWeeks] = useState(1);
   const [planMovementFilter, setPlanMovementFilter] = useState("active");
   const [planNote, setPlanNote] = useState("");
   const [planProductQuery, setPlanProductQuery] = useState("");
   const [planProductId, setPlanProductId] = useState("");
-  const purchaseDemandLookbackDays = 28;
   const buildLines = (bid, coverWeeks, movementFilter) => preparePurchaseOrderLines(
-    buildStockMovementAnalysis(data, purchaseDemandLookbackDays, { targetCoverDays: coverWeeks * 7 }).recommendations,
+    buildStockMovementAnalysis(data, REORDER_DEMAND_DAYS, { targetCoverDays: coverWeeks * 7 }).recommendations,
     {
       branchId: bid,
       movementFilter,
@@ -15911,7 +15915,7 @@ function PurchasesTab({ data, update, branch, isAdmin, actor, onNavigate, onSync
   const localNote = (lines, coverWeeks) => {
     const quoted = lines.filter((line) => line.hasQuote).length;
     return `${lines.length} fast or medium mover(s) need supplier stock after open purchases and available branch transfers. `
-      + `Demand is the average per week from the last ${purchaseDemandLookbackDays} days; amounts top stock up to ${coverWeeks} week${coverWeeks === 1 ? "" : "s"} of cover. `
+      + `Weekly demand uses sales from the last ${REORDER_DEMAND_DAYS} days. The target covers ${coverWeeks} week${coverWeeks === 1 ? "" : "s"} of demand or the product’s reorder level, whichever is higher. `
       + `${quoted} item(s) use the cheapest saved supplier quote; the rest use branch average cost.`;
   };
   const prepare = (bid = defaultPurchaseBranch, coverWeeks = planCoverWeeks, movementFilter = planMovementFilter) => {
@@ -16081,7 +16085,7 @@ function PurchasesTab({ data, update, branch, isAdmin, actor, onNavigate, onSync
         <div className="addpanel fade purchase-plan" style={{ marginTop: 14 }}>
           <div className="page-h purchase-plan-head">
             <div><div className="title" style={{ fontSize: 17, display: "flex", alignItems: "center", gap: 8 }}><ClipboardCheck style={{ width: 17, height: 17, color: "var(--accent)" }} /> Prepared purchase order</div>
-              <div className="sub">Fast and medium movers · average weekly sales · supplier stock still required</div></div>
+              <div className="sub">Weekly demand based on sales from the last {REORDER_DEMAND_DAYS} days</div></div>
             <button className="iconbtn" title="Close prepared order" onClick={() => { setPlan(null); setPlanNote(""); setPlanProductId(""); setPlanProductQuery(""); }}><X /></button>
           </div>
           <div className="purchase-plan-controls">
@@ -19003,7 +19007,7 @@ function ReportsTab({ data, initialTab, onOpenCashierCredit }) {
   };
   const reorderRows = sub === "reorder" ? (() => {
     const now = Date.now();
-    const cutoff = now - 30 * 864e5;
+    const cutoff = now - REORDER_DEMAND_DAYS * 864e5;
     const unitsByProduct = new Map();
     for (const movement of data.stockMovements) {
       if (!isInvoiceSaleMovement(movement) || !inBranch(movement.branchId)) continue;
@@ -19016,7 +19020,7 @@ function ReportsTab({ data, initialTab, onOpenCashierCredit }) {
     return branchProductsUnique(data, bId).flatMap((p) => {
       const sold = duplicateProductIds(data, p, bId).reduce((sum, id) => sum + (unitsByProduct.get(id) || 0), 0);
       if (sold <= 0) return [];
-      const wk = sold * 7 / 30;
+      const wk = sold / REORDER_DEMAND_DAYS * 7;
       const oh = productOnHand(data, p, bId);
       const lvl = p.reorderLevel ?? data.settings.reorderLevel;
       const need = Math.max(0, Math.ceil(wk * reorderWeeks - oh));
