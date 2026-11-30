@@ -8,6 +8,7 @@ import {
   ClipboardPaste,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
   Check,
   Clock,
   Delete,
@@ -3254,8 +3255,12 @@ function TerminalInvoiceMpesaPayment({ terminal, sessionToken, invoice, balance,
       setMessage(pending.current ? "Payment confirmation is pending. Retry the same payment." : terminalMpesaError(error));
     } finally { setBusy(false); }
   }
-  return <form className="invoice-mpesa-settlement cashier-sale-code" onSubmit={submit}>
-    <label> M-Pesa code
+  return <form className="invoice-mpesa-settlement cashier-sale-code invoice-cashier-payment" onSubmit={submit} aria-label="Apply M-Pesa payment">
+    <div className="invoice-mpesa-settlement-head">
+      <span><Smartphone size={17} aria-hidden="true" /> Apply M-Pesa payment</span>
+      <em>{money(balance)} due</em>
+    </div>
+    <label>Receipt code
       <input value={code} maxLength={4} placeholder="Last 4 characters" disabled={busy || Boolean(pending.current)}
         onChange={(event) => { setPreview(null); setMessage(""); setCode(event.target.value.replace(/[^a-z0-9]/gi, "").toUpperCase()); }} />
     </label>
@@ -3326,7 +3331,13 @@ function InvoiceDetailSlideOver({
     .filter((offset) => String(offset.status || "active").toLowerCase() !== "reversed" && !offset.reversedAt)
     .reduce((sum, offset) => sum + Math.max(0, Number(offset.amountCents || 0)), 0);
   const settlementRole = String(account.role || account.kind || "").trim().toLowerCase();
-  const canSettleWithMpesa = ["owner", "admin"].includes(settlementRole) && balanceCents > 0;
+  const voided = invoice.voidRequestStatus === "approved"
+    || ["void", "voided", "cancelled", "canceled"].includes(String(invoice.status).toLowerCase());
+  const voidPending = invoice.voidRequestStatus === "pending";
+  const canApplyPayment = balanceCents > 0 && !voided && !voidPending;
+  const canSettleWithMpesa = ["owner", "admin"].includes(settlementRole) && canApplyPayment;
+  const canCashierPay = terminal && onCashierPayment && settlementRole === "cashier"
+    && invoice.cashierId === account.id && canApplyPayment;
   const selectedMpesaReceipt = mpesaState.transactions.find((transaction) => transaction.id === selectedMpesaId) || null;
   const mpesaAmountCents = Math.round(Number(mpesaAmount) * 100);
   const mpesaMaximumCents = Math.min(balanceCents, Math.max(0, Number(selectedMpesaReceipt?.remainingCents || 0)));
@@ -3469,7 +3480,7 @@ function InvoiceDetailSlideOver({
         <header className="invoice-slide-header">
           <span className="invoice-slide-avatar">{avatarInitial(customer)}</span>
           <div>
-            <span className="invoice-slide-kicker">{canSettleWithMpesa ? "Verified M-Pesa settlement" : "Invoice details"}</span>
+            <span className="invoice-slide-kicker">Invoice details</span>
             <h2 id="invoice-slide-title">{customer}</h2>
             <p>{invoice.number} &middot; {branchName}</p>
           </div>
@@ -3500,41 +3511,10 @@ function InvoiceDetailSlideOver({
           <div className="balance-due"><span>Balance due</span><b>{money(balanceCents)}</b></div>
         </div>
 
-        {!managementOnly && <section className="invoice-cash-offset-audit" aria-label="Cash deposit audit">
-          <div className="invoice-cash-offset-head">
-            <div><ShieldCheck size={17} /><span>Cash deposit audit</span></div>
-            <b>{money(activeCashOffsetTotal)}</b>
-          </div>
-          {cashOffsetAudit.loading ? (
-            <div className="invoice-cash-offset-state">Loading linked till deposits...</div>
-          ) : cashOffsetAudit.error ? (
-            <div className="invoice-cash-offset-state error">
-              <span>{cashOffsetAudit.error}</span>
-              <button type="button" onClick={() => setAuditNonce((value) => value + 1)}><RefreshCw size={14} />Retry</button>
-            </div>
-          ) : cashOffsetAudit.offsets.length === 0 ? (
-            <div className="invoice-cash-offset-state">No cash deposit has been linked to this invoice.</div>
-          ) : cashOffsetAudit.offsets.map((offset) => {
-            const reversed = String(offset.status || "active").toLowerCase() === "reversed" || Boolean(offset.reversedAt);
-            const recordedAt = offset.offsetAt || offset.transactionTime;
-            return (
-              <div className={`invoice-cash-offset-row${reversed ? " reversed" : ""}`} key={offset.id}>
-                <div>
-                  <b>{offset.referenceMasked || "M-Pesa code unavailable"}</b>
-                  <span>{offset.tillNumber ? `Till ${offset.tillNumber}` : "Till unavailable"}{recordedAt ? ` · ${formatBusinessDateTime(recordedAt)}` : ""}</span>
-                  <span>Recorded by {offset.offsetByName || "Unknown operator"}{offset.note ? ` · ${offset.note}` : ""}</span>
-                </div>
-                <strong>{reversed ? "Reversed " : ""}{money(offset.amountCents)}</strong>
-              </div>
-            );
-          })}
-        </section>}
-
-        {terminal && onCashierPayment && settlementRole === "cashier" && invoice.cashierId === account.id
-          && balanceCents > 0 && !["pending", "approved"].includes(invoice.voidRequestStatus || "")
-          && !["void", "voided", "cancelled", "canceled"].includes(String(invoice.status).toLowerCase()) && <TerminalInvoiceMpesaPayment
-            key={invoice.id} terminal={terminal} sessionToken={sessionToken} invoice={invoice} balance={balanceCents} onPaid={onCashierPayment} />}
-        {canSettleWithMpesa ? (
+        {canCashierPay && terminal && onCashierPayment ? (
+          <TerminalInvoiceMpesaPayment key={invoice.id} terminal={terminal} sessionToken={sessionToken}
+            invoice={invoice} balance={balanceCents} onPaid={onCashierPayment} />
+        ) : canSettleWithMpesa ? (
           <section className="invoice-mpesa-settlement" aria-label="Verified M-Pesa settlement">
             <div className="invoice-mpesa-settlement-head">
               <span><Smartphone size={17} />Verified M-Pesa</span>
@@ -3581,17 +3561,49 @@ function InvoiceDetailSlideOver({
             </button>
           </section>
         ) : (
-          <div className="invoice-lock-notice">
-            <ShieldCheck size={20} />
-            <span>Only an owner or admin can settle this invoice, and only with a verified M-Pesa receipt.</span>
+          <div className={"invoice-payment-state" + (!voided && !voidPending && !balanceCents ? " paid" : "")}>
+            {!voided && !voidPending && !balanceCents ? <Check size={18} /> : <ShieldCheck size={18} />}
+            <span>{voided ? "Invoice voided" : voidPending ? "Void awaiting supervisor approval"
+              : !balanceCents ? "Paid in full" : "Ask a supervisor to apply payment to this invoice."}</span>
           </div>
         )}
 
-        {!managementOnly && <div className="invoice-open-note">
-          <div className="invoice-open-note-head">
-            <span><Pencil size={15} />OPEN NOTE</span>
-            <em>{noteStatus === "saved" ? "Saved" : noteStatus === "saving" ? "Saving..." : noteStatus === "error" ? "Try again" : "only you can edit"}</em>
-          </div>
+        {!managementOnly && <details className="invoice-cash-offset-audit" aria-label="Cash deposit audit">
+          <summary className="invoice-cash-offset-head">
+            <div><ShieldCheck size={17} /><span>Cash deposit audit</span></div>
+            <b>{money(activeCashOffsetTotal)}</b><ChevronDown size={16} aria-hidden="true" />
+          </summary>
+          {cashOffsetAudit.loading ? (
+            <div className="invoice-cash-offset-state">Loading linked till deposits...</div>
+          ) : cashOffsetAudit.error ? (
+            <div className="invoice-cash-offset-state error">
+              <span>{cashOffsetAudit.error}</span>
+              <button type="button" onClick={() => setAuditNonce((value) => value + 1)}><RefreshCw size={14} />Retry</button>
+            </div>
+          ) : cashOffsetAudit.offsets.length === 0 ? (
+            <div className="invoice-cash-offset-state">No cash deposit has been linked to this invoice.</div>
+          ) : cashOffsetAudit.offsets.map((offset) => {
+            const reversed = String(offset.status || "active").toLowerCase() === "reversed" || Boolean(offset.reversedAt);
+            const recordedAt = offset.offsetAt || offset.transactionTime;
+            return (
+              <div className={`invoice-cash-offset-row${reversed ? " reversed" : ""}`} key={offset.id}>
+                <div>
+                  <b>{offset.referenceMasked || "M-Pesa code unavailable"}</b>
+                  <span>{offset.tillNumber ? `Till ${offset.tillNumber}` : "Till unavailable"}{recordedAt ? ` · ${formatBusinessDateTime(recordedAt)}` : ""}</span>
+                  <span>Recorded by {offset.offsetByName || "Unknown operator"}{offset.note ? ` · ${offset.note}` : ""}</span>
+                </div>
+                <strong>{reversed ? "Reversed " : ""}{money(offset.amountCents)}</strong>
+              </div>
+            );
+          })}
+        </details>}
+
+        {!managementOnly && <details className="invoice-open-note">
+          <summary className="invoice-open-note-head">
+            <span><Pencil size={15} />Invoice note</span>
+            <em>{noteStatus === "saved" ? "Saved" : noteStatus === "saving" ? "Saving…" : noteStatus === "error" ? "Try again" : openNote.trim() ? "Has note" : ""}</em>
+            <ChevronDown size={16} aria-hidden="true" />
+          </summary>
           <textarea
             value={openNote}
             onChange={(event) => {
@@ -3610,7 +3622,7 @@ function InvoiceDetailSlideOver({
           >
             <Check size={16} />Save note
           </button>
-        </div>}
+        </details>}
 
         {!managementOnly && <div className={`invoice-void-request ${invoice.voidRequestStatus || "idle"}`}>
           <div className="invoice-void-request-head">

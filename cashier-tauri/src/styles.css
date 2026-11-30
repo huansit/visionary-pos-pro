@@ -10180,3 +10180,14 @@ body {
 .cashier-sale-modes .cashier-sell-mode{background:#dff4e8;color:#175235;border-color:#79b598}
 .cashier-sale-modes .cashier-sell-mode[aria-pressed=true],.workstation .checkout.cashier-sell-confirm{background:#197044;color:white;border-color:#197044}
 .cashier-sale-modes .cashier-sell-mode:hover:not(:disabled),.workstation .checkout.cashier-sell-confirm:hover:not(:disabled){background:#145b38;color:white;border-color:#145b38}
+
+.invoice-payment-state{display:flex;align-items:center;gap:8px;padding:10px 12px;border:1px solid #7890b75c;border-radius:10px;font-weight:750}
+.invoice-payment-state.paid{background:#167b4824;border-color:#3c986a;color:#239257}
+.invoice-payment-state svg{flex-shrink:0}
+.invoice-slide details>summary{cursor:pointer;list-style:none}
+.invoice-slide details>summary::-webkit-details-marker{display:none}
+.invoice-slide details>summary>svg:last-child{flex-shrink:0}
+.invoice-slide details[open]>summary>svg:last-child{transform:rotate(180deg)}
+.invoice-slide details:not([open]) .invoice-open-note-head{margin-bottom:0}
+.invoice-slide .invoice-cashier-payment{border-color:#409366;background:#19784c12}
+.invoice-slide .invoice-cashier-payment .invoice-mpesa-submit{background:#197044;color:#fff;border-color:#197044}
