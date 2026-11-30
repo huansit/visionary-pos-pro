@@ -2343,7 +2343,7 @@ function ManagementTerminalWorkspace({
   onRefresh: (branchId?: string) => Promise<void>;
   onLogout: () => void;
   onSettleMpesa: (invoice: Invoice, transaction: MpesaTransaction, amountCents: number) => Promise<{ paidCents: number; settledAt: number }>;
-  onApplyStockCount: (branchId: string, rows: Array<{ productId: string; productName: string; previousQty: number; countedQty: number }>, startedAt: number) => Promise<void>;
+  onApplyStockCount: (branchId: string, rows: Array<{ productId: string; productName: string; previousQty: number; countedQty: number; fridgeQty: number | null; shelvesQty: number | null }>, startedAt: number) => Promise<void>;
 }) {
   const [query, setQuery] = useState("");
   const [invoiceFilter, setInvoiceFilter] = useState<"all" | "open" | "partial" | "paid" | "debts">("all");
@@ -2949,7 +2949,7 @@ function SupervisorStockCountView({
   branchName: string;
   products: Product[];
   onClose: () => void;
-  onApply: (rows: Array<{ productId: string; productName: string; previousQty: number; countedQty: number }>, startedAt: number) => Promise<void>;
+  onApply: (rows: Array<{ productId: string; productName: string; previousQty: number; countedQty: number; fridgeQty: number | null; shelvesQty: number | null }>, startedAt: number) => Promise<void>;
 }) {
   const [pin, setPin] = useState("");
   const [query, setQuery] = useState("");
@@ -2957,7 +2957,7 @@ function SupervisorStockCountView({
   const [page, setPage] = useState(0);
   const [focusProductId, setFocusProductId] = useState<string | null>(null);
   const countInputs = useRef(new Map<string, HTMLInputElement>());
-  const [counts, setCounts] = useState<Record<string, string>>({});
+  const [counts, setCounts] = useState<Record<string, { fridge: string; shelves: string }>>({});
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [sessionStartedAt] = useState(() => Date.now());
@@ -2969,11 +2969,13 @@ function SupervisorStockCountView({
       .filter(Boolean).some((value) => normalize(String(value)).includes(term)));
   }, [activeProducts, query]);
   const productsById = useMemo(() => new Map(activeProducts.map((product) => [product.id, product])), [activeProducts]);
-  const countRows = Object.entries(counts).flatMap(([productId, raw]) => {
+  const countRows = Object.entries(counts).flatMap(([productId, locations]) => {
     const product = productsById.get(productId);
-    const countedQty = Number(raw);
-    if (!product || raw === "" || !Number.isSafeInteger(countedQty) || countedQty < 0) return [];
-    return [{ productId, productName: product.name, previousQty: productStock(product), countedQty }];
+    const fridgeQty = locations.fridge === "" ? null : Number(locations.fridge);
+    const shelvesQty = locations.shelves === "" ? null : Number(locations.shelves);
+    const countedQty = (fridgeQty ?? 0) + (shelvesQty ?? 0);
+    if (!product || !Number.isSafeInteger(countedQty)) return [];
+    return [{ productId, productName: product.name, previousQty: productStock(product), countedQty, fridgeQty, shelvesQty }];
   });
   const changes = countRows.filter((row) => row.previousQty !== row.countedQty);
   const results = reviewedOnly ? filteredProducts.filter((product) => Boolean(counts[product.id])) : filteredProducts;
@@ -2999,19 +3001,16 @@ function SupervisorStockCountView({
     setFocusProductId(nextProduct.id);
   }
 
-  function setPhysicalCount(productId: string, value: string | number) {
-    const normalized = String(value).replace(/\D/g, "");
+  function setPhysicalCount(productId: string, location: "fridge" | "shelves", value: string) {
+    const normalized = value.replace(/\D/g, "");
+    if (normalized && !Number.isSafeInteger(Number(normalized))) return;
     setCounts((current) => {
-      if (normalized !== "") return { ...current, [productId]: normalized };
+      const locations = { ...(current[productId] ?? { fridge: "", shelves: "" }), [location]: normalized };
+      if (locations.fridge || locations.shelves) return { ...current, [productId]: locations };
       const next = { ...current };
       delete next[productId];
       return next;
     });
-  }
-
-  function adjustPhysicalCount(product: Product, amount: number) {
-    const current = Object.prototype.hasOwnProperty.call(counts, product.id) ? Number(counts[product.id]) : productStock(product);
-    setPhysicalCount(product.id, Math.max(0, (Number.isFinite(current) ? current : productStock(product)) + amount));
   }
 
   async function verify(method: "fingerprint" | "pin", _legacyPurpose?: "open" | "approve") {
@@ -3086,14 +3085,23 @@ function SupervisorStockCountView({
         const systemQty = productStock(product);
         return <article className={"stock-count-row" + (hasCount ? " is-reviewed" : "")} key={product.id}>
           <div className="stock-count-product"><b>{product.name}</b><span>{product.sku || product.barcode || "No SKU"}<i />System {systemQty}</span></div>
-          <div className="stock-count-input"><label htmlFor={`count-${product.id}`}>Physical</label><div><button type="button" onClick={() => adjustPhysicalCount(product, -1)} aria-label={`Decrease ${product.name}`}><Minus size={15} /></button><input id={`count-${product.id}`} inputMode="numeric"
-            ref={(node) => { if (node) countInputs.current.set(product.id, node); else countInputs.current.delete(product.id); }}
-            onKeyDown={(event) => {
-              if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
-              event.preventDefault();
-              advanceCount(product.id);
-            }}
-            value={counts[product.id] ?? ""} onChange={(event) => setPhysicalCount(product.id, event.target.value)} placeholder={String(systemQty)} aria-label={`Physical count for ${product.name}`} /><button type="button" onClick={() => adjustPhysicalCount(product, 1)} aria-label={`Increase ${product.name}`}><Plus size={15} /></button></div></div>
+          <div className="stock-count-locations">
+            {(["fridge", "shelves"] as const).map((location) => (
+              <label key={location}>{location === "fridge" ? "Fridge" : "Shelves"}
+                <input inputMode="numeric" aria-label={location + " count for " + product.name}
+                  ref={location === "fridge" ? (node) => { if (node) countInputs.current.set(product.id, node); else countInputs.current.delete(product.id); } : undefined}
+                  value={counts[product.id]?.[location] ?? ""}
+                  onChange={(event) => setPhysicalCount(product.id, location, event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+                    event.preventDefault();
+                    if (location === "fridge") event.currentTarget.parentElement?.nextElementSibling?.querySelector("input")?.focus();
+                    else advanceCount(product.id);
+                  }} />
+              </label>
+            ))}
+            <strong>Total {hasCount ? Number(counts[product.id].fridge) + Number(counts[product.id].shelves) : "—"}</strong>
+          </div>
         </article>;
       })}
       {results.length === 0 && <div className="stock-count-empty">No matching products.</div>}

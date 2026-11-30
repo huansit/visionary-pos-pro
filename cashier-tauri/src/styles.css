@@ -9957,6 +9957,10 @@ body {
 .stock-count-product i { width: 3px; height: 3px; flex: 0 0 auto; border-radius: 50%; background: #64748b; }
 
 .stock-count-input label { display: block; margin: 0 0 4px 2px; color: #94a3b8; font-size: 10px; font-weight: 900; letter-spacing: .06em; text-transform: uppercase; }
+.stock-count-locations { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: 5px; }
+.stock-count-locations label { display: grid; gap: 3px; font-size: 11px; }
+.stock-count-locations input { width: 100%; min-width: 0; padding: 5px 3px; text-align: center; }
+.stock-count-locations strong { grid-column: 1 / -1; font-size: 12px; }
 .stock-count-input > div { display: grid; grid-template-columns: 34px minmax(0, 1fr) 34px; overflow: hidden; border: 1px solid rgba(148, 163, 184, .18); border-radius: 11px; background: rgba(2, 6, 23, .42); }
 .stock-count-input button { display: grid; place-items: center; border: 0; background: rgba(255, 255, 255, .06); color: #a5f3fc; }
 .stock-count-input button:hover { background: rgba(56, 189, 248, .18); color: #f8fafc; }

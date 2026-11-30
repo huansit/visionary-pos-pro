@@ -21,9 +21,15 @@ test("quick inventory draft saves, restores, updates, and removes branch counts"
   assert.equal(activeQuickInventoryDraft([second], "b_cpt")?.id, "qid-1");
   assert.equal(activeQuickInventoryDraft([second], "b_sip"), null);
 
-  const updated = updateQuickInventoryDraftCount(second, "product-a", 9, "Supervisor", 130);
+  const updated = updateQuickInventoryDraftCount(second, "product-a", 9, "Supervisor", 130, null, 0, {
+    fridgeQty: 4,
+    shelvesQty: 5,
+  });
   assert.deepEqual(quickInventoryDraftCounts(updated), { "product-b": "0", "product-a": "9" });
-  assert.equal(updated.items.find((item) => item.productId === "product-a").countedBy, "Supervisor");
+  const updatedItem = JSON.parse(JSON.stringify(updated)).items.find((item) => item.productId === "product-a");
+  assert.equal(updatedItem.countedBy, "Supervisor");
+  assert.equal(updatedItem.fridgeQty, 4);
+  assert.equal(updatedItem.shelvesQty, 5);
 
   const removed = updateQuickInventoryDraftCount(updated, "product-a", null, "Supervisor", 140);
   assert.deepEqual(quickInventoryDraftCounts(removed), { "product-b": "0" });

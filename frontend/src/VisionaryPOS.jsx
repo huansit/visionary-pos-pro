@@ -3276,11 +3276,11 @@ function createStockCountSession(data, branchId, operator) {
     updatedAt: ts,
   };
 }
-function updateStockCountSessionItem(session, productId, countedQty, countedBy) {
+function updateStockCountSessionItem(session, productId, locations, countedBy) {
   const ts = now();
   return {
     ...session,
-    items: (session.items || []).map((item) => item.productId === productId ? { ...item, countedQty, countedAt: ts, countedBy } : item),
+    items: (session.items || []).map((item) => item.productId === productId ? { ...item, ...locations, countedQty: stockCountLocationTotal(locations), countedAt: ts, countedBy } : item),
     synced: false,
     updatedAt: ts,
   };
@@ -3343,28 +3343,56 @@ function useCompactStockCount() {
   return compact;
 }
 
-function PhysicalCountInput({ value, disabled, productName, inputRef, onSave, onNext }) {
-  const [draft, setDraft] = useState(null);
-  const field = useRef(null);
+function stockCountLocations(item) {
+  return {
+    fridgeQty: item?.fridgeQty ?? null,
+    shelvesQty: item?.shelvesQty ?? (item?.fridgeQty == null ? item?.countedQty ?? null : null),
+  };
+}
+
+function stockCountLocationTotal({ fridgeQty, shelvesQty }) {
+  return fridgeQty === null && shelvesQty === null ? null : (fridgeQty ?? 0) + (shelvesQty ?? 0);
+}
+
+function PhysicalCountInput({ item, disabled, productName, inputRef, onSave, onNext }) {
+  const [draft, setDraft] = useState({});
+  const fridge = useRef(null);
+  const shelves = useRef(null);
+  const locations = stockCountLocations(item);
+  const displayed = { ...locations, ...draft };
+  const total = stockCountLocationTotal(displayed);
   const advance = () => {
-    field.current?.blur();
+    fridge.current?.blur();
+    shelves.current?.blur();
     onNext?.();
   };
-  return <div className="physical-count-entry">
-    <input ref={(node) => { field.current = node; inputRef?.(node); }} className="input" disabled={disabled}
-      style={{ width: 110, height: 40, fontFamily: "var(--font-mono)" }}
-      inputMode="numeric" enterKeyHint="next" placeholder="Count" aria-label={`Physical count for ${productName}`}
-      value={draft ?? value ?? ""}
-      onChange={(event) => setDraft(event.target.value.replace(/\D/g, ""))}
-      onBlur={() => { if (draft !== null && !disabled) onSave(draft); setDraft(null); }}
+  const field = (key, label, ref, next) => <label className="physical-count-location">
+    <span>{label}</span>
+    <input ref={(node) => { ref.current = node; if (key === "fridgeQty") inputRef?.(node); }}
+      className="input" disabled={disabled} inputMode="numeric" enterKeyHint="next"
+      aria-label={label + " count for " + productName} value={displayed[key] ?? ""}
+      onChange={(event) => {
+        const raw = event.target.value.replace(/\D/g, "");
+        const value = raw === "" ? null : Number(raw);
+        if (value === null || Number.isSafeInteger(value)) setDraft({ ...draft, [key]: value });
+      }}
+      onBlur={() => {
+        if (Object.hasOwn(draft, key) && !disabled) onSave(key, draft[key]);
+        setDraft({});
+      }}
       onKeyDown={(event) => {
         if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
         event.preventDefault();
-        advance();
+        next();
       }} />
+  </label>;
+  return <div className="physical-count-entry physical-count-split">
+    {field("fridgeQty", "Fridge", fridge, () => shelves.current?.focus())}
+    {field("shelvesQty", "Shelves", shelves, advance)}
+    <strong className="physical-count-total" aria-label={"Total count for " + productName}>Total {total ?? "—"}</strong>
     {!disabled && <button type="button" className="btn sm btn-ghost physical-count-next"
-      aria-label={`Save count for ${productName} and go to next product`}
-      onPointerDown={(event) => { if (document.activeElement === field.current) event.preventDefault(); }}
+      aria-label={"Save count for " + productName + " and go to next product"}
+      onPointerDown={(event) => { if ([fridge.current, shelves.current].includes(document.activeElement)) event.preventDefault(); }}
       onClick={advance}>Save &amp; next</button>}
   </div>;
 }
@@ -5950,6 +5978,10 @@ body{overscroll-behavior:none}
 .stock-count-table td:first-child{overflow-wrap:anywhere}
 .stock-count-table input{scroll-margin-block:12px}
 .physical-count-next{display:none}
+.physical-count-entry.physical-count-split{display:flex;align-items:end;gap:8px;flex-wrap:wrap}
+.physical-count-location{display:grid;gap:4px;width:76px;font-size:12px}
+.physical-count-location .input{width:100%;min-width:0;font-family:var(--font-mono)}
+.physical-count-total{white-space:nowrap;align-self:center}
 @media(max-width:640px){
   .mobile-count-list{overflow:visible;border:0}
   .mobile-count-list :is(.tbl,.table){display:block;min-width:0;width:100%}
@@ -5960,7 +5992,7 @@ body{overscroll-behavior:none}
   .mobile-count-list td:first-child,.mobile-count-list td[colspan],.mobile-count-list .count-entry-cell{grid-column:1/-1}
   .mobile-count-list td[data-count-label]::before{content:attr(data-count-label);display:block;font-size:11px;font-weight:500;color:var(--muted-2)}
   .mobile-count-list .physical-count-entry{display:flex;align-items:center;gap:8px}
-  .mobile-count-list .physical-count-entry .input{flex:1;width:0!important;min-width:0;height:44px!important;font-size:16px}
+  .mobile-count-list .physical-count-entry .input{min-width:0;height:44px!important;font-size:16px}
   .mobile-count-list .physical-count-next{display:inline-flex;min-height:44px;white-space:nowrap}
 }
 
@@ -13966,22 +13998,16 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow, onOpenStockFile
     upsertSession(next);
     setScanMsg(status === "cancelled" ? session.code + " cancelled." : session.code + " is now " + status + ".");
   };
-  const changeCount = (productId, calculate) => update((current) => ({
+  const changeCount = (productId, location, calculate) => update((current) => ({
     ...current,
     stockCountSessions: (current.stockCountSessions || []).map((entry) => {
       if (entry.id !== session?.id || entry.status !== "open") return entry;
       const item = entry.items?.find((row) => row.productId === productId);
       return item && productIsEnabled(current.products.find((product) => product.id === productId))
-        ? updateStockCountSessionItem(entry, productId, calculate(item.countedQty), operator)
+        ? updateStockCountSessionItem(entry, productId, { ...stockCountLocations(item), [location]: calculate(stockCountLocations(item)[location]) }, operator)
         : entry;
     }),
   }));
-  const setCount = (productId, raw) => {
-    const cleaned = String(raw || "").replace(/\D/g, "");
-    const countedQty = cleaned === "" ? null : Number(cleaned);
-    if (countedQty !== null && !Number.isSafeInteger(countedQty)) return;
-    changeCount(productId, () => countedQty);
-  };
   const commitSession = async (confirmed = false) => {
     if (!session || session.status !== "open") return;
     if (!progress.total) {
@@ -14045,6 +14071,8 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow, onOpenStockFile
       externalLoanQtyAtStart: row.externalLoanQtyAtStart || 0,
       expectedAfterExternalLoans: row.expectedAfterExternalLoans,
       counted: row.countedQty,
+      fridgeQty: row.fridgeQty,
+      shelvesQty: row.shelvesQty,
       soldSince: row.soldSince,
       finalQty: row.finalQty,
       variance: row.varianceQty,
@@ -14182,8 +14210,8 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow, onOpenStockFile
       appendBarcodeScanLog({ barcode, status: "stock:not_in_session", productId: hit.product.id });
       return false;
     }
-    changeCount(hit.product.id, (previous) => (Number(previous) || 0) + 1);
-    setScanMsg("Scanned " + hit.name + " · added 1 to the count.");
+    changeCount(hit.product.id, "shelvesQty", (previous) => (Number(previous) || 0) + 1);
+    setScanMsg("Scanned " + hit.name + " · added 1 to shelves.");
     appendBarcodeScanLog({ barcode, status: "stock:counted_session", productId: hit.product.id, sessionId: session.id });
     return true;
   };
@@ -14562,7 +14590,7 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow, onOpenStockFile
                   <td data-count-label="With shops" style={{ fontWeight: 700, color: row.externalLoanQty ? "var(--accent)" : "var(--muted-2)" }}>{row.externalLoanQty || "-"}</td>
                   <td className="count-entry-cell"><PhysicalCountInput productName={row.product.name}
                     inputRef={(node) => { if (node) countInputRefs.current.set(row.productId, node); else countInputRefs.current.delete(row.productId); }}
-                    disabled={session.status !== "open"} value={row.countedQty} onSave={(value) => setCount(row.productId, value)}
+                    disabled={session.status !== "open"} item={row} onSave={(location, value) => changeCount(row.productId, location, () => value)}
                     onNext={() => focusCountInput(visibleCountIds[visibleCountIds.indexOf(row.productId) + 1])} /></td>
                   <td data-count-label="Variance" style={{ fontWeight: 700, color: row.varianceQty < 0 ? "var(--danger)" : row.varianceQty > 0 ? "var(--ok)" : "var(--muted-2)" }}>{row.countedQty === null ? "-" : (row.varianceQty > 0 ? "+" : "") + row.varianceQty}</td>
                   <td className="amt" data-count-label="Value">{fmt(row.valueImpact, cur)}</td>
@@ -14793,7 +14821,7 @@ function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, o
     const current = liveStock(product);
     const counted = Number(counts[product.id]);
     const item = draftItemsByProduct.get(product.id) || {};
-    return { product, current, counted, externalLoanQty: externalLoanQtyByProduct.get(product.id) || 0, externalLoanQtyAtStart: Math.max(0, Number(item.externalLoanQty) || 0), variance: counted - current };
+    return { product, current, counted, ...stockCountLocations(item), externalLoanQty: externalLoanQtyByProduct.get(product.id) || 0, externalLoanQtyAtStart: Math.max(0, Number(item.externalLoanQty) || 0), variance: counted - current };
   });
   const currentUnits = selectedRows.reduce((sum, row) => sum + row.current, 0);
   const countedUnits = selectedRows.reduce((sum, row) => sum + row.counted, 0);
@@ -14801,14 +14829,18 @@ function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, o
   const adjustmentCount = selectedRows.filter((row) => row.variance !== 0).length;
   const externalLoanUnits = [...externalLoanQtyByProduct.values()].reduce((sum, qty) => sum + qty, 0);
 
-  const persistDraftCount = (productId, countedQty) => update((d) => {
+  const persistDraftCount = (productId, location, countedQty) => update((d) => {
     const product = d.products.find((entry) => entry.id === productId);
     if (!productIsEnabled(product)) return d;
     const sessions = d.stockCountSessions || [];
     const existing = activeQuickInventoryDraft(sessions, bId);
     const base = existing || createQuickInventoryDraft({ id: uid("qid"), branchId: bId, operator, startedOnDevice: stockCountDeviceLabel(), timestamp: now() });
-    const value = typeof countedQty === "function" ? countedQty(quickInventoryDraftCounts(base)[productId]) : countedQty;
-    const next = updateQuickInventoryDraftCount(base, productId, value, operator, now(), liveStock(product), externalLoanQtyByProduct.get(productId) || 0);
+    const current = stockCountLocations(base.items.find((item) => item.productId === productId));
+    const locations = location === null
+      ? { fridgeQty: null, shelvesQty: null }
+      : { ...current, [location]: typeof countedQty === "function" ? countedQty(current[location]) : countedQty };
+    const next = updateQuickInventoryDraftCount(base, productId, stockCountLocationTotal(locations), operator,
+      now(), liveStock(product), externalLoanQtyByProduct.get(productId) || 0, locations);
     return {
       ...d,
       stockCountSessions: existing
@@ -14816,12 +14848,7 @@ function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, o
         : [...sessions, next],
     };
   });
-  const setCount = (productId, raw) => {
-    if (lockedSession) return;
-    const cleaned = String(raw ?? "").replace(/\D/g, "");
-    persistDraftCount(productId, cleaned === "" ? null : Math.max(0, parseInt(cleaned, 10) || 0));
-  };
-  const clearSelection = (productId) => persistDraftCount(productId, null);
+  const clearSelection = (productId) => persistDraftCount(productId, null, null);
   const discardDraft = () => {
     if (!draft) return;
     const ts = now();
@@ -14861,8 +14888,8 @@ function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, o
       setMessage(hit.name + " is disabled.");
       return false;
     }
-    persistDraftCount(hit.product.id, (previous) => (parseInt(previous, 10) || 0) + 1);
-    setMessage("Counted " + hit.name + ". Scan again to increase its physical count.");
+    persistDraftCount(hit.product.id, "shelvesQty", (previous) => (parseInt(previous, 10) || 0) + 1);
+    setMessage("Added " + hit.name + " to shelves. Scan again to add another.");
     appendBarcodeScanLog({ barcode, status: "quick_inventory:counted", productId: hit.product.id });
     return true;
   };
@@ -14963,6 +14990,8 @@ function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, o
         externalLoanQty: row.externalLoanQty,
         externalLoanQtyAtStart: row.externalLoanQtyAtStart,
         counted: row.counted,
+        fridgeQty: row.fridgeQty,
+        shelvesQty: row.shelvesQty,
         variance: row.variance,
         kind: "quick",
         quickInventoryId,
@@ -14986,6 +15015,8 @@ function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, o
           externalLoanQty: row.externalLoanQty,
           externalLoanQtyAtStart: row.externalLoanQtyAtStart,
           countedQty: row.counted,
+          fridgeQty: row.fridgeQty,
+          shelvesQty: row.shelvesQty,
           varianceQty: row.variance,
           countedBy: operator,
           countedAt: ts,
@@ -14999,7 +15030,7 @@ function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, o
         id: quickInventoryId,
         code: quickInventoryBatch.code,
         status: "open",
-        items: selectedRows.map((row) => ({ productId: row.product.id, productName: row.product.name, expectedQty: row.current, externalLoanQty: row.externalLoanQty, externalLoanQtyAtStart: row.externalLoanQtyAtStart, countedQty: row.counted, countedBy: operator, countedAt: ts })),
+        items: selectedRows.map((row) => ({ productId: row.product.id, productName: row.product.name, expectedQty: row.current, externalLoanQty: row.externalLoanQty, externalLoanQtyAtStart: row.externalLoanQtyAtStart, countedQty: row.counted, fridgeQty: row.fridgeQty, shelvesQty: row.shelvesQty, countedBy: operator, countedAt: ts })),
         updatedAt: ts - 2,
       };
       const syncedAdjustments = adjustments.map((movement) => ({ ...movement, synced: true }));
@@ -15103,7 +15134,7 @@ function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, o
                   <td data-count-label="With shops"><b style={{ color: externalLoanQty ? "var(--accent)" : "var(--muted-2)" }}>{externalLoanQty || "-"}</b></td>
                   <td className="count-entry-cell"><PhysicalCountInput productName={p.name}
                     inputRef={(node) => { if (node) countInputRefs.current.set(p.id, node); else countInputRefs.current.delete(p.id); }}
-                    value={selected ? counts[p.id] : ""} disabled={!!lockedSession} onSave={(value) => setCount(p.id, value)}
+                    item={draftItemsByProduct.get(p.id)} disabled={!!lockedSession} onSave={(location, value) => persistDraftCount(p.id, location, value)}
                     onNext={() => focusCountInput(displayedCountIds[displayedCountIds.indexOf(p.id) + 1])} /></td>
                   <td data-count-label="Difference"><b className={difference === null ? "" : difference < 0 ? "bad" : difference > 0 ? "good" : ""}>{difference === null ? "-" : (difference > 0 ? "+" : "") + difference}</b></td>
                   <td>{selected && <button className="iconbtn" title="Remove from quick inventory" onClick={() => clearSelection(p.id)}><Trash2 /></button>}</td>

@@ -839,7 +839,7 @@ export async function applySupervisorStockCount(
   sessionToken: string,
   account: Account,
   branchId: string,
-  rows: Array<{ productId: string; productName: string; previousQty: number; countedQty: number }>,
+  rows: Array<{ productId: string; productName: string; previousQty: number; countedQty: number; fridgeQty?: number | null; shelvesQty?: number | null }>,
   startedAt = Date.now()
 ): Promise<{ sessionId: string; changes: number; committedAt: number; automaticDebtCreated: boolean }> {
   const role = String(account.role || account.kind || "").trim().toLowerCase();
@@ -858,6 +858,8 @@ export async function applySupervisorStockCount(
     productName: row.productName,
     expectedQty: row.previousQty,
     countedQty: row.countedQty,
+    fridgeQty: row.fridgeQty,
+    shelvesQty: row.shelvesQty,
     varianceQty: row.countedQty - row.previousQty,
     countedBy: account.name,
     countedAt: ts,
