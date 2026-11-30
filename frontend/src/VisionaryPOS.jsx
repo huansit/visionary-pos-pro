@@ -1706,11 +1706,11 @@ async function logoutSessionToken(sessionToken, options = {}) {
 // Most current SecuGen WebAPI installations listen on 8443. Keep alternate
 // ports as fallbacks and remember the working endpoint after the first call.
 const SECUGEN_BASES = [
-  "https://localhost:8000",
   "https://localhost:8443",
   "https://127.0.0.1:8443",
   "http://127.0.0.1:8000",
   "http://localhost:8000",
+  "https://localhost:8000",
   "https://127.0.0.1:8000",
   "http://localhost:8080",
 ];
@@ -1725,7 +1725,14 @@ function secugenMessage(error) {
   const msg = String(error?.message || error || "");
   if (msg.includes("capture_timeout")) return "The scan timed out. Place the finger on the reader and try again.";
   if (msg.includes("reader_busy")) return "The reader is busy. Finish the other scan and try again.";
-  if (msg.includes("license_rejected")) return "SecuGen rejected the license for this website. Check the WebAPI domain license.";
+  if (msg.startsWith("license_rejected_")) {
+    const code = msg.slice("license_rejected_".length);
+    const issue = code === "10002" ? "The license does not cover this website"
+      : code === "10003" ? "The WebAPI license has expired" : "The WebAPI license was rejected";
+    return `${issue} (SecuGen ${code}). ${SECUGEN_LICENSE
+      ? `Verify that the configured license is current and covers ${window.location.hostname}.`
+      : `This VisionPOS build has no SecuGen domain license configured for ${window.location.hostname}.`}`;
+  }
   if (msg.includes("origin_required")) return "SecuGen did not receive the website origin. Open VisionPOS in a supported browser and allow local network access if prompted.";
   if (msg === "active_user_not_found") return "This account is missing or inactive in the cloud. Check the user in Admin before enrolling.";
   if (msg === "fingerprint_enroll_failed") return "The scans matched, but VisionPOS could not save the enrollment to the cloud.";
@@ -1781,8 +1788,9 @@ async function secugenCapture({ timeout = 10000, quality = 50 } = {}) {
   const data = await secugenPost(SECUGEN_CAPTURE_PATH, {
     Timeout: String(timeout),
     Quality: String(quality),
-    Licstr: SECUGEN_LICENSE,
-    TemplateFormat: SECUGEN_TEMPLATE_FORMAT,
+    ...(SECUGEN_LICENSE
+      ? { Licstr: SECUGEN_LICENSE, TemplateFormat: SECUGEN_TEMPLATE_FORMAT }
+      : { licstr: "", templateFormat: SECUGEN_TEMPLATE_FORMAT }),
   }, timeout + 3000);
   const code = secugenErrorCode(data);
   if (code !== 0) {
@@ -1810,10 +1818,11 @@ async function secugenCapture({ timeout = 10000, quality = 50 } = {}) {
 
 async function secugenMatchScore(templateA, templateB) {
   const data = await secugenPost(SECUGEN_MATCH_PATH, {
-    Licstr: SECUGEN_LICENSE,
     Template1: templateA,
     Template2: templateB,
-    TemplateFormat: SECUGEN_TEMPLATE_FORMAT,
+    ...(SECUGEN_LICENSE
+      ? { Licstr: SECUGEN_LICENSE, TemplateFormat: SECUGEN_TEMPLATE_FORMAT }
+      : { template1: templateA, template2: templateB, templateFormat: SECUGEN_TEMPLATE_FORMAT }),
   }, 8000);
   const code = secugenErrorCode(data);
   if ([10001, 10002, 10003].includes(code)) throw new Error("license_rejected_" + code);
