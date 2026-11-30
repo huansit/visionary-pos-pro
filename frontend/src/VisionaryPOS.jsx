@@ -18842,7 +18842,7 @@ function ReportsTab({ data, initialTab, onOpenCashierCredit }) {
   const [reportCameraOpen, setReportCameraOpen] = useState(false);
   const productSearchRef = useRef(null);
   const pnlProductSearchRef = useRef(null);
-  const [reorderWeeks, setReorderWeeks] = useState(2); // weeks of demand to cover in the reorder forecast
+  const [reorderWeeks, setReorderWeeks] = useState(1); // weeks of demand to cover in the reorder forecast
   const [printPreview, setPrintPreview] = useState(null);
   const [transferSort, setTransferSort] = useState("latest");
 
@@ -19001,11 +19001,28 @@ function ReportsTab({ data, initialTab, onOpenCashierCredit }) {
     const reason = String(movement.reason || "");
     return id ? invById[id] : reason.startsWith("Sale ") ? invoicesByNumber.get(reason.slice(5).trim()) : null;
   };
-  const reportForecastMovement = (movement, cutoff) => {
-    if (!isInvoiceSaleMovement(movement) || !inBranch(movement.branchId)) return false;
-    const invoice = reportSaleInvoice(movement);
-    return Boolean(invoice && activeInvoiceIds.has(invoice.id) && invoiceIssuedTimestamp(invoice) >= cutoff);
-  };
+  const reorderRows = sub === "reorder" ? (() => {
+    const now = Date.now();
+    const cutoff = now - 30 * 864e5;
+    const unitsByProduct = new Map();
+    for (const movement of data.stockMovements) {
+      if (!isInvoiceSaleMovement(movement) || !inBranch(movement.branchId)) continue;
+      const invoice = reportSaleInvoice(movement);
+      if (!invoice || !activeInvoiceIds.has(invoice.id)) continue;
+      const issuedAt = invoiceIssuedTimestamp(invoice);
+      if (!(issuedAt >= cutoff && issuedAt <= now)) continue;
+      unitsByProduct.set(movement.productId, (unitsByProduct.get(movement.productId) || 0) - Number(movement.qty));
+    }
+    return branchProductsUnique(data, bId).flatMap((p) => {
+      const sold = duplicateProductIds(data, p, bId).reduce((sum, id) => sum + (unitsByProduct.get(id) || 0), 0);
+      if (sold <= 0) return [];
+      const wk = sold * 7 / 30;
+      const oh = productOnHand(data, p, bId);
+      const lvl = p.reorderLevel ?? data.settings.reorderLevel;
+      const need = Math.max(0, Math.ceil(wk * reorderWeeks - oh));
+      return need ? [{ p, sold, oh, lvl, wk, cover: oh / wk, need }] : [];
+    }).sort((a, b) => a.cover - b.cover);
+  })() : [];
   const saleMoves = useMemo(() => {
     const recognized = new Map();
     return data.stockMovements.filter((movement) => {
@@ -19437,14 +19454,11 @@ function ReportsTab({ data, initialTab, onOpenCashierCredit }) {
     };
     if (sub === "loss") return { name: "loss-damage", headers: ["Date", "Product", "SKU", "Qty", "Reason", "Cost value"], rows: lossMoves.map((mv) => { const p = prod(mv.productId); return [dt(mv.ts), p ? p.name : mv.productId, p ? p.sku : "", Math.abs(mv.qty), mv.reason.replace("Loss/Damage · ", ""), m(Math.abs(mv.qty) * movementUnitCostCents(data, mv, p))]; }) };
     if (sub === "inventory") return { name: "inventory", headers: ["Product", "SKU", "On hand", "Cost value", "Retail value"], rows: reportProducts.map((p) => { const valuation = productStockValuation(data, p, bId); return [p.name, p.sku, valuation.quantity, m(valuation.costValue), m(valuation.retailValue)]; }) };
-    if (sub === "reorder") {
-      const weekMs = 7 * 864e5, LB = 8; const lbStart = Date.now() - LB * weekMs;
-      const fm = data.stockMovements.filter((m2) => reportForecastMovement(m2, lbStart));
-      const sbp = {}; let earliest = Date.now(); fm.forEach((m2) => { sbp[m2.productId] = (sbp[m2.productId] || 0) + (-m2.qty); if (m2.ts < earliest) earliest = m2.ts; });
-      const wkObs = fm.length ? Math.max(1, Math.min(LB, (Date.now() - earliest) / weekMs)) : 1;
-      const rws = branchProductsUnique(data, bId).map((p) => { const wk = duplicateProductIds(data, p, bId).reduce((s, id) => s + (sbp[id] || 0), 0) / wkObs; if (wk <= 0) return null; const oh = productOnHand(data, p, bId); const lvl = p.reorderLevel ?? data.settings.reorderLevel; const cover = oh / wk; const need = Math.max(0, Math.ceil(wk * reorderWeeks - oh)); return { p, oh, lvl, wk, cover, need }; }).filter((r) => r && r.need > 0).sort((a, b) => a.cover - b.cover);
-      return { name: "reorder-forecast", headers: ["Product", "SKU", "On hand", "Weekly demand", "Weeks of cover", "Reorder level", "Suggested order (" + reorderWeeks + "wk cover)"], rows: rws.map((r) => [r.p.name, r.p.sku, r.oh, r.wk.toFixed(2), r.cover.toFixed(1), r.lvl, r.need]) };
-    }
+    if (sub === "reorder") return {
+      name: "reorder-forecast",
+      headers: ["Product", "SKU", "On hand", "Units sold (last 30 days)", "Weekly demand", "Weeks of cover", "Reorder level", "Suggested order (" + reorderWeeks + "wk cover)"],
+      rows: reorderRows.map((r) => [r.p.name, r.p.sku, r.oh, r.sold, r.wk.toFixed(2), r.cover.toFixed(1), r.lvl, r.need]),
+    };
     if (sub === "cashier") return {
       name: "cashier-debts",
       headers: ["Cashier", "Debt invoices", "Missing inventory counts", "Invoice debt", "Missing inventory debt", "Total owed"],
@@ -19479,7 +19493,7 @@ function ReportsTab({ data, initialTab, onOpenCashierCredit }) {
     if (sub === "transfers") return { name: "transfers", headers: ["Transfer", "From", "To", "Product", "SKU", "Qty", "Date", "Status"], rows: transfers.flatMap((t) => normalizedTransferItems(t, data.products).map((item) => [t.number, bname(t.fromBranchId), bname(t.toBranchId), item.productName, item.sku, item.qty, new Date(t.ts).toLocaleString(), t.status || "completed"])) };
     return { name: "overview", headers: ["Metric", "Value"], rows: [["Gross sales (cashier + fulfilled Glovo)", m(grossSales)], ["Glovo fulfilled sales", m(glovoRevenue)], ["Open invoice balance", m(openSales)], ["Overdue invoice balance", m(overdueSales)], ["Debt balance", m(debtSales)], ["Recognized sales", m(totalSales)], ["Inventory value", m(inventoryValue)], ["Cost of goods", m(cogs)], ["Gross profit", m(grossProfit)], ["Expenses", m(expTotal)], ["Loss & damage", m(lossTotal)], ["Net profit", m(netProfit)], ["Margin %", margin], ["Gross invoices", invs.length], ["Recognized transactions", recInvs.length + glovoPnl.orderCount], ["Items sold", itemsSold], ["Cleared payments", m(cleared)]] };
   };
-  const periodLabel = period === "custom" ? fromD + " to " + toD : { today: "Today", "7d": "Last 7 days", "30d": "Last 30 days", all: "All time" }[period];
+  const periodLabel = sub === "reorder" ? "Last 30 days" : period === "custom" ? fromD + " to " + toD : { today: "Today", "7d": "Last 7 days", "30d": "Last 30 days", all: "All time" }[period];
   const activeBranchName = rb === "all" ? "All branches" : bname(rb);
   const buildPrintableReport = () => {
     const t = buildExport();
@@ -19617,9 +19631,9 @@ function ReportsTab({ data, initialTab, onOpenCashierCredit }) {
     <div>
       <PageHead title="Reports" sub="Computed live from local data — works offline." />
       <div className="repctrl">
-        <div className="segbtns">{[["today", "Today"], ["7d", "7 days"], ["30d", "30 days"], ["all", "All time"], ["custom", "Custom"]].map(([k, lbl]) => (
-          <button key={k} className={"seg" + (period === k ? " on" : "")} onClick={() => setPeriod(k)}>{lbl}</button>))}</div>
-        {period === "custom" && (
+        {sub !== "reorder" && <div className="segbtns">{[["today", "Today"], ["7d", "7 days"], ["30d", "30 days"], ["all", "All time"], ["custom", "Custom"]].map(([k, lbl]) => (
+          <button key={k} className={"seg" + (period === k ? " on" : "")} onClick={() => setPeriod(k)}>{lbl}</button>))}</div>}
+        {sub !== "reorder" && period === "custom" && (
           <div style={{ display: "flex", gap: 10, alignItems: "flex-end" }}>
             <div><label className="label">From</label><input className="input" type="date" style={{ height: 38, width: 152 }} value={fromD} max={toD} onChange={(e) => setFromD(e.target.value)} /></div>
             <div><label className="label">To</label><input className="input" type="date" style={{ height: 38, width: 152 }} value={toD} min={fromD} max={todayStr()} onChange={(e) => setToD(e.target.value)} /></div>
@@ -19932,23 +19946,8 @@ function ReportsTab({ data, initialTab, onOpenCashierCredit }) {
       })()}
 
       {sub === "reorder" && (() => {
-        // Weekly reorder forecast: demand is a weekly run-rate measured over a recent lookback window.
-        const WEEKS_LOOKBACK = 8; const weekMs = 7 * 864e5;
-        const lookbackStart = Date.now() - WEEKS_LOOKBACK * weekMs;
-        const fcMoves = data.stockMovements.filter((m) => reportForecastMovement(m, lookbackStart));
-        const soldByProd = {}; let earliest = Date.now();
-        fcMoves.forEach((m) => { soldByProd[m.productId] = (soldByProd[m.productId] || 0) + (-m.qty); if (m.ts < earliest) earliest = m.ts; });
-        const weeksObserved = fcMoves.length ? Math.max(1, Math.min(WEEKS_LOOKBACK, (Date.now() - earliest) / weekMs)) : 1;
-        const weekly = (pid) => (soldByProd[pid] || 0) / weeksObserved; // average units sold per week
         const target = reorderWeeks;
-        const rows = branchProductsUnique(data, bId).map((p) => {
-          const wk = duplicateProductIds(data, p, bId).reduce((s, id) => s + weekly(id), 0);
-          if (wk <= 0) return null; // idle product — not part of the reorder forecast
-          const oh = productOnHand(data, p, bId); const lvl = p.reorderLevel ?? data.settings.reorderLevel;
-          const cover = oh / wk; // weeks of stock remaining at current demand
-          const need = Math.max(0, Math.ceil(wk * target - oh)); // order enough to cover `target` weeks
-          return { p, oh, lvl, wk, cover, need };
-        }).filter((r) => r && r.need > 0).sort((a, b) => a.cover - b.cover);
+        const rows = reorderRows;
         const totalUnits = rows.reduce((s, r) => s + r.need, 0);
         const totalCost = rows.reduce((s, r) => s + r.need * productBranchAverageCents(data, r.p, bId, branchProductCostCents), 0);
         return (<>
@@ -19956,20 +19955,21 @@ function ReportsTab({ data, initialTab, onOpenCashierCredit }) {
             <span className="cfilthint" style={{ marginRight: 8 }}>Cover demand for</span>
             {[[1, "1 week"], [2, "2 weeks"], [4, "4 weeks"]].map(([k, l]) => (
               <button key={k} className={"seg" + (reorderWeeks === k ? " on" : "")} onClick={() => setReorderWeeks(k)}>{l}</button>))}
-            <span className="cfilthint" style={{ marginLeft: "auto" }}>Demand from sales over the last {Math.round(weeksObserved)} week{Math.round(weeksObserved) === 1 ? "" : "s"}</span>
+            <span className="cfilthint" style={{ marginLeft: "auto" }}>Demand from sales over the last 30 days</span>
           </div>
           {rows.length === 0 ? <div className="notice">No moving products need reordering to cover {target} week{target === 1 ? "" : "s"} of demand{rb === "all" ? " across all branches" : " at " + bname(rb)}.</div> : (<>
             <div className="stats"><Stat l="Products to reorder" v={rows.length} /><Stat l="Units to order" v={totalUnits} /><Stat l="Est. order cost" v={fmt(totalCost, cur)} /><Stat l="Coverage target" v={target + " week" + (target === 1 ? "" : "s")} /></div>
-            <div className="tablewrap tblscroll"><table className="tbl"><thead><tr><th>Product</th><th style={{ textAlign: "right" }}>On hand</th><th style={{ textAlign: "right" }}>Weekly demand</th><th style={{ textAlign: "right" }}>Weeks of cover</th><th style={{ textAlign: "right" }}>Reorder ≤</th><th style={{ textAlign: "right" }}>Suggested order</th></tr></thead>
+            <div className="tablewrap tblscroll"><table className="tbl"><thead><tr><th>Product</th><th style={{ textAlign: "right" }}>On hand</th><th style={{ textAlign: "right" }}>Sold in 30 days</th><th style={{ textAlign: "right" }}>Weekly demand</th><th style={{ textAlign: "right" }}>Weeks of cover</th><th style={{ textAlign: "right" }}>Reorder ≤</th><th style={{ textAlign: "right" }}>Suggested order</th></tr></thead>
               <tbody>{rows.map((r) => (<tr key={r.p.id}>
                 <td><div className="nm">{r.p.name}</div><div className="mt2">{r.p.sku}</div></td>
                 <td style={{ textAlign: "right", fontWeight: 700, color: r.oh <= r.lvl ? "var(--warn)" : "var(--text)" }}>{r.oh}</td>
-                <td style={{ textAlign: "right", fontFamily: "var(--font-mono)" }}>{r.wk.toFixed(1)}/wk</td>
+                <td style={{ textAlign: "right" }}>{r.sold}</td>
+                <td style={{ textAlign: "right", fontFamily: "var(--font-mono)" }}>{r.wk.toFixed(2)}/wk</td>
                 <td style={{ textAlign: "right", color: r.cover < 1 ? "var(--danger)" : r.cover < target ? "var(--warn)" : "var(--muted)" }}>{r.cover.toFixed(1)}</td>
                 <td style={{ textAlign: "right" }}>{r.lvl}</td>
                 <td style={{ textAlign: "right" }}><span className="pill plain">+{r.need}</span></td>
               </tr>))}</tbody></table></div>
-            <div className="sub" style={{ marginTop: 8 }}>Only products that are actually selling appear here, ordered by urgency (least cover first). Weekly demand is the average units sold per week over the last {Math.round(weeksObserved)} week{Math.round(weeksObserved) === 1 ? "" : "s"}; the suggested order tops each product up to {target} week{target === 1 ? "" : "s"} of cover. Idle products with no recent sales are excluded.</div>
+            <div className="sub" style={{ marginTop: 8 }}>Weekly demand is the last 30 days of sales divided by 30 and multiplied by 7. The suggested order subtracts current stock from the selected coverage target and rounds up to whole units. Products with the least stock coverage appear first.</div>
           </>)}
         </>);
       })()}
