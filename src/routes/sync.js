@@ -1,6 +1,8 @@
 import { branchPayloadIsEnabled, branchOperationsEnabled } from "../branchOperations.js";
 import { applyApprovedInvoiceLineVoids } from "../../frontend/src/admin/invoiceLineVoidReconciliation.js";
+import { businessDateValue } from "../../frontend/src/admin/businessTime.js";
 import { Router } from "express";
+import { createHash } from "node:crypto";
 import { isMySql, isPgMem, pool, q, serverNow } from "../db.js";
 import { loadUserSession, requireDevice, requireOwnerOrAdmin } from "../auth.js";
 import { addRealtimeClient, getLatestRealtimeChange, getRealtimeVersion, publishSyncChange } from "../realtime.js";
@@ -530,6 +532,309 @@ function normalizeProduct(row, branchId, stockQty, overlay = {}) {
 router.get("/catalog", requireDevice, (req, res) => terminalCatalog(req, res));
 router.get("/takeaway-price-audit", requireOwnerOrAdmin, (req, res) => terminalCatalog(req, res, true));
 
+async function emergencyBranch(query = q) {
+  const { rows: [row] } = await query("SELECT payload FROM records WHERE type = 'branch' AND id = $1 AND deleted = false", ["b_cpt"]);
+  return row ? recordPayload(row.payload) : null;
+}
+
+async function requireEmergencyCashier(req, res, next) {
+  try {
+    const result = await trySessionSync(req, res, new Set(["cashier"]));
+    if (result === "handled") return;
+    if (result !== "ok") return res.status(401).json({ error: "invalid_or_missing_user_session" });
+    if (req.account.branchId !== "b_cpt") return res.status(403).json({ error: "emergency_access_unavailable" });
+    return next();
+  } catch (error) {
+    next(error);
+  }
+}
+
+function emergencyAccess(branch, account) {
+  return branch && branchPayloadIsEnabled(branch)
+    && Number(branch.emergencyCashierUntil) > Date.now()
+    && Array.isArray(branch.emergencyCashierIds) && branch.emergencyCashierIds.includes(account.id);
+}
+
+function emergencyTakeawayAllowed(account) {
+  return Array.isArray(account.rights) && account.rights.includes("cape_town_takeaway");
+}
+
+router.post("/emergency-cashier/access", requireOwnerOrAdmin, async (req, res, next) => {
+  const { cashierIds, minutes } = req.body || {};
+  if (!Array.isArray(cashierIds) || cashierIds.some((id) => typeof id !== "string") || cashierIds.length > 100
+    || !Number.isInteger(minutes) || minutes < 0 || minutes > 480 || (minutes > 0 && !cashierIds.length)) {
+    return res.status(400).json({ error: "emergency_access_invalid" });
+  }
+  const branchId = "b_cpt";
+  let client;
+  try {
+    client = await pool.connect();
+    const payload = await checkoutTransaction(client, branchId, async () => {
+      const query = client.query.bind(client);
+      const branch = await emergencyBranch(query);
+      if (!branch || (minutes && !branchPayloadIsEnabled(branch))) throw syncEventError("branch_disabled");
+      const selected = minutes ? [...new Set(cashierIds)] : [];
+      if (selected.length) {
+        const { rows } = await query("SELECT id FROM credentials WHERE branch_id = $1 AND kind = 'cashier' AND status = 'active' AND password_hash IS NOT NULL", [branchId]);
+        const available = new Set(rows.map((row) => row.id));
+        if (selected.some((id) => !available.has(id))) throw syncEventError("emergency_cashier_password_required");
+      }
+      const ts = serverNow();
+      const value = { ...branch, id: branchId, emergencyCashierIds: selected,
+        emergencyCashierUntil: minutes ? Date.now() + minutes * 60_000 : 0, updatedAt: ts };
+      await upsertMutableRecord(client, { id: branchId, branchId, updatedAt: ts, payload: value }, "branch", null, ts);
+      return value;
+    });
+    publishSyncChange({ branchId, branchIds: [branchId], cursor: payload.updatedAt, accepted: 1, types: ["branch"] });
+    res.json({ branch: payload });
+  } catch (error) {
+    if (["branch_disabled", "emergency_cashier_password_required", "inventory_write_busy_retry"].includes(error.code)) {
+      return res.status(409).json({ error: error.code });
+    }
+    next(error);
+  } finally { client?.release(); }
+});
+
+async function checkoutTransaction(client, branchId, operation) {
+  const key = `checkout:${branchId}`;
+  const execute = async () => {
+    await client.query("BEGIN");
+    try {
+      if (!isMySql && !isPgMem) await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [key]);
+      const result = await operation();
+      await client.query("COMMIT");
+      return result;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    }
+  };
+  return isMySql ? withInventoryWriteLock(client, key, execute) : execute();
+}
+
+router.get("/emergency-cashier/catalog", requireEmergencyCashier, async (req, res, next) => {
+  try {
+    const branch = await emergencyBranch();
+    if (!emergencyAccess(branch, req.account)) return res.status(403).json({ error: "emergency_access_unavailable" });
+    const takeaway = emergencyTakeawayAllowed(req.account);
+    const products = await saleCatalogProducts("b_cpt", takeaway ? "b_sip" : null);
+    return res.json({
+      branchName: branch.name || "Cape Town", expiresAt: Number(branch.emergencyCashierUntil), takeaway,
+      products: products.map(({ id, name, sku, barcode, barcodes, stockQty, priceCents, takeawayPriceCents }) =>
+        ({ id, name, sku, barcode, barcodes, stockQty, priceCents, takeawayPriceCents })),
+    });
+  } catch (error) { next(error); }
+});
+
+router.post("/emergency-cashier/checkout", requireEmergencyCashier, async (req, res, next) => {
+  const branchId = "b_cpt";
+  const { requestId, items, serviceType, paymentMethod, customerName } = req.body || {};
+  if (typeof requestId !== "string" || !/^[a-f0-9-]{36}$/i.test(requestId)
+    || !["dine_in", "takeaway"].includes(serviceType) || !["cash", "invoice"].includes(paymentMethod)
+    || typeof customerName !== "string" || !customerName.trim() || customerName.length > 120
+    || !Array.isArray(items) || !items.length || items.length > 100
+    || items.some((item) => typeof item?.productId !== "string" || !Number.isSafeInteger(item.qty) || item.qty < 1
+      || !Number.isSafeInteger(item.priceCents) || item.priceCents < 1)
+    || new Set(items.map((item) => item.productId)).size !== items.length) {
+    return res.status(400).json({ error: "emergency_sale_invalid" });
+  }
+  const id = "inv-emergency-" + requestId;
+  const fingerprint = createHash("sha256").update(JSON.stringify([items, serviceType, paymentMethod, customerName.trim()])).digest("hex");
+  let client;
+  try {
+    client = await pool.connect();
+    const receipt = await checkoutTransaction(client, branchId, async () => {
+      const existing = await existingEvent(client, id);
+      if (existing) {
+        const saved = recordPayload(existing.payload);
+        if (existing.type !== "invoice" || saved.cashierId !== req.account.id || saved.emergencyRequestHash !== fingerprint) {
+          throw syncEventError("emergency_request_conflict");
+        }
+        return { number: saved.number, totalCents: saved.totalCents, paidCents: saved.paidCents };
+      }
+      const query = client.query.bind(client);
+      if (!emergencyAccess(await emergencyBranch(query), req.account)) throw syncEventError("emergency_access_unavailable");
+      if (serviceType === "takeaway" && !emergencyTakeawayAllowed(req.account)) {
+        throw syncEventError("takeaway_cashier_not_enabled");
+      }
+      const products = new Map((await saleCatalogProducts(branchId, serviceType === "takeaway" ? "b_sip" : null, query))
+        .map((product) => [product.id, product]));
+      const lines = items.map((item) => {
+        const product = products.get(item.productId);
+        if (!product || product.stockQty < item.qty) throw syncEventError("emergency_stock_changed");
+        const priceCents = serviceType === "takeaway" ? product.takeawayPriceCents : product.priceCents;
+        if (priceCents !== item.priceCents || priceCents < product.costCents) throw syncEventError("emergency_price_changed");
+        return { productId: product.id, name: product.name, sku: product.sku, qty: item.qty, priceCents, unitCostCents: product.costCents };
+      });
+      const totalCents = lines.reduce((total, line) => total + line.qty * line.priceCents, 0);
+      if (!Number.isSafeInteger(totalCents)) throw syncEventError("emergency_sale_invalid");
+      const ts = serverNow();
+      const paidCents = paymentMethod === "cash" ? totalCents : 0;
+      const { event, number } = await assignInvoiceNumber(client, {
+        id, branchId, clientTs: ts, payload: { id, branchId, ts, date: businessDateValue(ts), serviceType, customerName: customerName.trim(),
+          cashierId: req.account.id, cashier: req.account.name, items: lines, totalCents, paidCents,
+          method: paymentMethod === "cash" ? "Cash" : "Invoice", source: "emergency_browser", emergencyRequestHash: fingerprint },
+      });
+      await insertAppendOnlyEvent(client, event, "invoice", null, ts);
+      let cursor = ts;
+      for (const [index, line] of lines.entries()) {
+        const movementId = `${id}-stock-${index}`;
+        const snapshot = await currentStockSnapshot(client, branchId, line.productId);
+        await insertAppendOnlyEvent(client, { id: movementId, branchId, clientTs: ts,
+          payload: { id: movementId, branchId, ts, invoiceId: id, productId: line.productId, qty: -line.qty,
+            unitCostCents: line.unitCostCents, reason: "Sale " + number,
+            ...(snapshot.hasMovements || snapshot.quantity === 0 ? {} : { stockBaseQty: snapshot.quantity }) },
+        }, "stockMovement", null, cursor = serverNow());
+      }
+      if (paidCents) {
+        const paymentId = `${id}-cash`;
+        await insertAppendOnlyEvent(client, { id: paymentId, branchId, clientTs: ts,
+          payload: { id: paymentId, branchId, invoiceId: id, amountCents: paidCents, method: "cash", status: "captured", date: businessDateValue(ts),
+            cashierId: req.account.id, cashier: req.account.name, ts },
+        }, "payment", null, cursor = serverNow());
+      }
+      return { number, totalCents, paidCents, cursor };
+    });
+    const { cursor, ...result } = receipt;
+    if (cursor) publishSyncChange({ sourceDeviceId: syncActorId(req), branchId, branchIds: [branchId], cursor,
+      accepted: items.length + (result.paidCents ? 2 : 1), types: result.paidCents ? ["invoice", "stockMovement", "payment"] : ["invoice", "stockMovement"] });
+    res.json(result);
+  } catch (error) {
+    if (/^(emergency_|takeaway_cashier_not_enabled$|inventory_write_busy_retry$)/.test(error.code || "")) {
+      return res.status(error.code === "emergency_access_unavailable" ? 403 : 409).json({ error: error.code });
+    }
+    next(error);
+  } finally { client?.release(); }
+});
+
+async function saleCatalogProducts(branchId, takeawaySource, query = q) {
+  const records = await query(
+    isMySql
+      ? `SELECT id, branch_id AS branchId, updated_at AS updatedAt, server_ts AS serverTs, deleted, payload
+           FROM records
+          WHERE type = 'product'
+          ORDER BY server_ts DESC, id ASC`
+      : `SELECT id, branch_id AS "branchId", updated_at AS "updatedAt", server_ts AS "serverTs", deleted, payload
+           FROM records
+          WHERE type = 'product'
+          ORDER BY server_ts DESC, id ASC`
+  );
+  const productAliases = buildProductAliasMap(records.rows);
+
+  const overlayRows = await query(
+    `SELECT id, branch_id AS "branchId", updated_at AS "updatedAt", server_ts AS "serverTs", deleted, type, payload
+     FROM records
+     WHERE type IN ('branchProduct', 'branchProducts', 'branch_product', 'branch_products',
+                    'branchInventory', 'branchInventories', 'branch_inventory', 'branch_inventories')
+     ORDER BY server_ts ASC, id ASC`
+  );
+
+  const stockEvents = await query(
+    isMySql
+      ? `SELECT id, type, branch_id AS branchId, payload
+           FROM events
+          WHERE type = 'stockMovement'
+            AND (branch_id = $1 OR JSON_UNQUOTE(JSON_EXTRACT(payload, '$.branchId')) = $1 OR JSON_UNQUOTE(JSON_EXTRACT(payload, '$.branch_id')) = $1)`
+      : `SELECT id, type, branch_id AS "branchId", payload
+           FROM events
+          WHERE type = 'stockMovement'
+            AND (branch_id = $1 OR payload->>'branchId' = $1 OR payload->>'branch_id' = $1)`,
+    [branchId]
+  );
+
+  const byKey = new Map();
+  const rowsByKey = new Map();
+  for (const row of records.rows) {
+    // Keep historical duplicates available as metadata sources. Product
+    // cleanup tombstones superseded rows, and an older row can be the only
+    // one that still carries the display name. Deleted rows never enter
+    // byKey, so this cannot resurrect a deleted catalogue item.
+    const key = productCatalogKey(row);
+    if (!rowsByKey.has(key)) rowsByKey.set(key, []);
+    rowsByKey.get(key).push(row);
+    if (row.deleted) continue;
+    // Product records are the shared catalogue. Legacy imports may still
+    // carry branch_id, but branch scoping belongs to branchProduct overlays
+    // and stock movement events below. Filtering here hides valid catalogue
+    // rows from terminals in the other branch.
+    byKey.set(key, preferCatalogRecord(byKey.get(key), row));
+  }
+
+  const canonicalRows = [...byKey.entries()]
+    .map(([key, row]) => hydrateCatalogRecord(row, rowsByKey.get(key)))
+    .filter((row) => productPayloadIsEnabled(row?.payload || {}));
+  const productIndexes = buildCanonicalProductIndexes(records.rows, canonicalRows, productAliases);
+  const overlaysByProduct = new Map();
+  const takeawayOverlays = new Map();
+  for (const row of overlayRows.rows || []) {
+    if (row.deleted) continue;
+    const payload = row.payload || {};
+    const recordBranchId = String(row.branchId || payload.branchId || payload.branch_id || "");
+    if (recordBranchId && recordBranchId !== branchId && recordBranchId !== takeawaySource) continue;
+    const productId = overlayProductId(payload, productIndexes, productAliases);
+    if (!productId) continue;
+    if (!recordBranchId || recordBranchId === branchId) {
+      overlaysByProduct.set(productId, mergeOverlay(overlaysByProduct.get(productId), productOverlayFromPayload(payload, branchId)));
+    }
+    if (takeawaySource && (!recordBranchId || recordBranchId === takeawaySource)) {
+      const mappedPrice = centsFromBranchValue(branchValueFromMap(payload, PRODUCT_PRICE_MAP_FIELDS, takeawaySource));
+      const price = mappedPrice ?? (recordBranchId === takeawaySource
+        ? fieldCentsFromPayload(payload, PRODUCT_PRICE_CENT_FIELDS, PRODUCT_PRICE_MONEY_FIELDS)
+        : null);
+      if (price !== null) takeawayOverlays.set(productId, price);
+    }
+  }
+
+  const canonicalIds = new Set(canonicalRows.map((row) => String(row.id)));
+  const stockByProduct = new Map();
+  for (const row of stockEvents.rows) {
+    const payload = row.payload || {};
+    const status = String(payload.status || "").toLowerCase();
+    if (["cancelled", "canceled", "void", "rejected"].includes(status)) continue;
+    let productId = canonicalProductId(payload.productId || payload.product_id, productAliases);
+    if (!productId || !canonicalIds.has(productId)) productId = overlayProductId(payload, productIndexes, productAliases);
+    if (!productId || !canonicalIds.has(productId)) continue;
+    addCatalogStock(stockByProduct, productId, quantityFromPayload(payload), payload.stockBaseQty);
+  }
+
+  const products = canonicalRows
+    .map((row) => {
+      const productId = String(row.id);
+      const overlay = mergeOverlay(productOverlayFromPayload(row.payload || {}, branchId), overlaysByProduct.get(productId));
+      const baseStock = overlay.stockQty ?? numberFromPayload(row.payload || {}, PRODUCT_STOCK_FIELDS, 0);
+      // Stock movements are the same authoritative ledger used by the admin
+      // workspace. Purchase events are business documents and already emit a
+      // stock movement when received; adding both inflated cashier stock.
+      // Legacy branch stock remains a fallback only until a movement exists.
+      const movementStock = stockByProduct.get(productId);
+      const stockQty = movementStock
+        ? movementStock.qty + (movementStock.stockBaseQty ?? 0)
+        : baseStock;
+      const product = normalizeProduct(row, branchId, stockQty, overlay);
+      if (!takeawaySource) return product;
+      let sourcePrice = null;
+      for (const entry of rowsByKey.get(productCatalogKey(row)) || []) {
+        if (entry.deleted) continue;
+        const payload = entry.payload || {};
+        const ownerBranch = entry.branchId || payload.branchId || payload.branch_id;
+        const mappedPrice = centsFromBranchValue(branchValueFromMap(payload, PRODUCT_PRICE_MAP_FIELDS, takeawaySource));
+        const directPrice = ownerBranch === takeawaySource && !hasBranchMap(payload, PRODUCT_PRICE_MAP_FIELDS)
+          ? fieldCentsFromPayload(payload, PRODUCT_PRICE_CENT_FIELDS, PRODUCT_PRICE_MONEY_FIELDS) : null;
+        sourcePrice = mappedPrice ?? directPrice;
+        if (sourcePrice !== null) break;
+      }
+      const payload = row.payload || {};
+      const sharedPrice = !(row.branchId || payload.branchId || payload.branch_id) && !hasBranchMap(payload, PRODUCT_PRICE_MAP_FIELDS)
+        ? fieldCentsFromPayload(payload, PRODUCT_PRICE_CENT_FIELDS, PRODUCT_PRICE_MONEY_FIELDS) : null;
+      const takeawayPriceCents = takeawayOverlays.get(productId) ?? sourcePrice ?? sharedPrice ?? 0;
+      return { ...product, takeawayPriceCents };
+
+    })
+    .sort((a, b) => a.name.localeCompare(b.name) || String(a.sku || "").localeCompare(String(b.sku || "")));
+
+  return products;
+}
+
 async function terminalCatalog(req, res, auditTakeaway = false) {
   const branchId = auditTakeaway ? "b_cpt" : req.deviceBranchId;
   const takeawaySource = branchId === "b_cpt" ? "b_sip" : null;
@@ -567,129 +872,7 @@ async function terminalCatalog(req, res, auditTakeaway = false) {
       .filter((branch) => branch.id && branch.name && branch.enabled)
       .map(({ enabled: _enabled, ...branch }) => branch);
 
-    const records = await q(
-      isMySql
-        ? `SELECT id, branch_id AS branchId, updated_at AS updatedAt, server_ts AS serverTs, deleted, payload
-             FROM records
-            WHERE type = 'product'
-            ORDER BY server_ts DESC, id ASC`
-        : `SELECT id, branch_id AS "branchId", updated_at AS "updatedAt", server_ts AS "serverTs", deleted, payload
-             FROM records
-            WHERE type = 'product'
-            ORDER BY server_ts DESC, id ASC`
-    );
-    const productAliases = buildProductAliasMap(records.rows);
-
-    const overlayRows = await q(
-      `SELECT id, branch_id AS "branchId", updated_at AS "updatedAt", server_ts AS "serverTs", deleted, type, payload
-       FROM records
-       WHERE type IN ('branchProduct', 'branchProducts', 'branch_product', 'branch_products',
-                      'branchInventory', 'branchInventories', 'branch_inventory', 'branch_inventories')
-       ORDER BY server_ts ASC, id ASC`
-    );
-
-    const stockEvents = await q(
-      isMySql
-        ? `SELECT id, type, branch_id AS branchId, payload
-             FROM events
-            WHERE type = 'stockMovement'
-              AND (branch_id = $1 OR JSON_UNQUOTE(JSON_EXTRACT(payload, '$.branchId')) = $1 OR JSON_UNQUOTE(JSON_EXTRACT(payload, '$.branch_id')) = $1)`
-        : `SELECT id, type, branch_id AS "branchId", payload
-             FROM events
-            WHERE type = 'stockMovement'
-              AND (branch_id = $1 OR payload->>'branchId' = $1 OR payload->>'branch_id' = $1)`,
-      [branchId]
-    );
-
-    const byKey = new Map();
-    const rowsByKey = new Map();
-    for (const row of records.rows) {
-      // Keep historical duplicates available as metadata sources. Product
-      // cleanup tombstones superseded rows, and an older row can be the only
-      // one that still carries the display name. Deleted rows never enter
-      // byKey, so this cannot resurrect a deleted catalogue item.
-      const key = productCatalogKey(row);
-      if (!rowsByKey.has(key)) rowsByKey.set(key, []);
-      rowsByKey.get(key).push(row);
-      if (row.deleted) continue;
-      // Product records are the shared catalogue. Legacy imports may still
-      // carry branch_id, but branch scoping belongs to branchProduct overlays
-      // and stock movement events below. Filtering here hides valid catalogue
-      // rows from terminals in the other branch.
-      byKey.set(key, preferCatalogRecord(byKey.get(key), row));
-    }
-
-    const canonicalRows = [...byKey.entries()]
-      .map(([key, row]) => hydrateCatalogRecord(row, rowsByKey.get(key)))
-      .filter((row) => productPayloadIsEnabled(row?.payload || {}));
-    const productIndexes = buildCanonicalProductIndexes(records.rows, canonicalRows, productAliases);
-    const overlaysByProduct = new Map();
-    const takeawayOverlays = new Map();
-    for (const row of overlayRows.rows || []) {
-      if (row.deleted) continue;
-      const payload = row.payload || {};
-      const recordBranchId = String(row.branchId || payload.branchId || payload.branch_id || "");
-      if (recordBranchId && recordBranchId !== branchId && recordBranchId !== takeawaySource) continue;
-      const productId = overlayProductId(payload, productIndexes, productAliases);
-      if (!productId) continue;
-      if (!recordBranchId || recordBranchId === branchId) {
-        overlaysByProduct.set(productId, mergeOverlay(overlaysByProduct.get(productId), productOverlayFromPayload(payload, branchId)));
-      }
-      if (takeawaySource && (!recordBranchId || recordBranchId === takeawaySource)) {
-        const mappedPrice = centsFromBranchValue(branchValueFromMap(payload, PRODUCT_PRICE_MAP_FIELDS, takeawaySource));
-        const price = mappedPrice ?? (recordBranchId === takeawaySource
-          ? fieldCentsFromPayload(payload, PRODUCT_PRICE_CENT_FIELDS, PRODUCT_PRICE_MONEY_FIELDS)
-          : null);
-        if (price !== null) takeawayOverlays.set(productId, price);
-      }
-    }
-
-    const canonicalIds = new Set(canonicalRows.map((row) => String(row.id)));
-    const stockByProduct = new Map();
-    for (const row of stockEvents.rows) {
-      const payload = row.payload || {};
-      const status = String(payload.status || "").toLowerCase();
-      if (["cancelled", "canceled", "void", "rejected"].includes(status)) continue;
-      let productId = canonicalProductId(payload.productId || payload.product_id, productAliases);
-      if (!productId || !canonicalIds.has(productId)) productId = overlayProductId(payload, productIndexes, productAliases);
-      if (!productId || !canonicalIds.has(productId)) continue;
-      addCatalogStock(stockByProduct, productId, quantityFromPayload(payload), payload.stockBaseQty);
-    }
-
-    const products = canonicalRows
-      .map((row) => {
-        const productId = String(row.id);
-        const overlay = mergeOverlay(productOverlayFromPayload(row.payload || {}, branchId), overlaysByProduct.get(productId));
-        const baseStock = overlay.stockQty ?? numberFromPayload(row.payload || {}, PRODUCT_STOCK_FIELDS, 0);
-        // Stock movements are the same authoritative ledger used by the admin
-        // workspace. Purchase events are business documents and already emit a
-        // stock movement when received; adding both inflated cashier stock.
-        // Legacy branch stock remains a fallback only until a movement exists.
-        const movementStock = stockByProduct.get(productId);
-        const stockQty = movementStock
-          ? movementStock.qty + (movementStock.stockBaseQty ?? 0)
-          : baseStock;
-        const product = normalizeProduct(row, branchId, stockQty, overlay);
-        if (!takeawaySource) return product;
-        let sourcePrice = null;
-        for (const entry of rowsByKey.get(productCatalogKey(row)) || []) {
-          if (entry.deleted) continue;
-          const payload = entry.payload || {};
-          const ownerBranch = entry.branchId || payload.branchId || payload.branch_id;
-          const mappedPrice = centsFromBranchValue(branchValueFromMap(payload, PRODUCT_PRICE_MAP_FIELDS, takeawaySource));
-          const directPrice = ownerBranch === takeawaySource && !hasBranchMap(payload, PRODUCT_PRICE_MAP_FIELDS)
-            ? fieldCentsFromPayload(payload, PRODUCT_PRICE_CENT_FIELDS, PRODUCT_PRICE_MONEY_FIELDS) : null;
-          sourcePrice = mappedPrice ?? directPrice;
-          if (sourcePrice !== null) break;
-        }
-        const payload = row.payload || {};
-        const sharedPrice = !(row.branchId || payload.branchId || payload.branch_id) && !hasBranchMap(payload, PRODUCT_PRICE_MAP_FIELDS)
-          ? fieldCentsFromPayload(payload, PRODUCT_PRICE_CENT_FIELDS, PRODUCT_PRICE_MONEY_FIELDS) : null;
-        const takeawayPriceCents = takeawayOverlays.get(productId) ?? sourcePrice ?? sharedPrice ?? 0;
-        return { ...product, takeawayPriceCents };
-
-      })
-      .sort((a, b) => a.name.localeCompare(b.name) || String(a.sku || "").localeCompare(String(b.sku || "")));
+    const products = await saleCatalogProducts(branchId, takeawaySource);
 
     if (auditTakeaway) {
       const missing = products.filter((product) => !(product.takeawayPriceCents > 0));
@@ -2484,6 +2667,7 @@ router.post("/push", requireSyncWrite, async (req, res) => {
   const actorId = syncActorId(req);
   const recordDeviceId = syncRecordDeviceId(req);
   let productAliases = null;
+  let checkoutLock = "";
 
   async function getProductAliases() {
     if (productAliases) return productAliases;
@@ -2501,7 +2685,36 @@ router.post("/push", requireSyncWrite, async (req, res) => {
   }
 
   try {
+    if (atomicCheckout && isMySql && req.deviceBranchId === "b_cpt") {
+      const key = "checkout:b_cpt";
+      const result = await client.query("SELECT GET_LOCK($1, 5) AS acquired", [key]);
+      if (Number(result.rows[0]?.acquired) !== 1) return res.status(409).json({ error: "inventory_write_busy_retry" });
+      checkoutLock = key;
+    }
     await client.query("BEGIN");
+    if (atomicCheckout && !isMySql && !isPgMem && req.deviceBranchId === "b_cpt") {
+      await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", ["checkout:b_cpt"]);
+    }
+    if (atomicCheckout && req.deviceBranchId === "b_cpt" && !await existingEvent(client, events[0].id)) {
+      const query = client.query.bind(client);
+      const branch = await emergencyBranch(query);
+      if (Number(branch?.emergencyCashierUntil) > Date.now()) {
+        const products = await saleCatalogProducts("b_cpt", null, query);
+        const stock = new Map(products.map((product) => [product.id, product.stockQty]));
+        const aliases = await getProductAliases();
+        for (const movement of events.slice(1)) {
+          const productId = canonicalProductId(stockMovementProductId(movement), aliases);
+          const remaining = (stock.get(productId) || 0) + stockMovementQuantity(movement);
+          if (remaining < 0) {
+            await client.query("ROLLBACK");
+            return res.status(409).json({ error: "checkout_batch_rejected", rejected: [{
+              id: movement.id, type: "stockMovement", reason: "emergency_stock_changed",
+            }] });
+          }
+          stock.set(productId, remaining);
+        }
+      }
+    }
     const writeOffLedger = atomicWriteOff && !isMySql
       && ["owner", "admin"].includes(syncRole(req.account || {}))
       ? await loadInvoiceWriteOffLedger(client, events) : undefined;
@@ -2765,6 +2978,12 @@ router.post("/push", requireSyncWrite, async (req, res) => {
               continue;
             }
           }
+          if (type === "branch" && guardedEvent.id === "b_cpt") {
+            const currentBranch = await emergencyBranch(client.query.bind(client));
+            const { emergencyCashierIds: _ids, emergencyCashierUntil: _until, ...payload } = guardedEvent.payload || {};
+            guardedEvent.payload = { ...payload, emergencyCashierIds: currentBranch?.emergencyCashierIds || [],
+              emergencyCashierUntil: branchPayloadIsEnabled(payload) ? currentBranch?.emergencyCashierUntil || 0 : 0 };
+          }
           const recordToStore = type === "expense"
             ? await canonicalizeExpenseCategory(client, guardedEvent)
             : type === "purchase"
@@ -2862,6 +3081,7 @@ router.post("/push", requireSyncWrite, async (req, res) => {
     console.error("push failed:", error);
     return res.status(500).json({ error: "push_failed" });
   } finally {
+    if (checkoutLock) await client.query("SELECT RELEASE_LOCK($1)", [checkoutLock]).catch(() => {});
     client.release();
   }
 

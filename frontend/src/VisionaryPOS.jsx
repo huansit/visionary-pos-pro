@@ -6073,6 +6073,19 @@ body{overscroll-behavior:none}
 .fridge-product-picker > .input{margin-top:8px;width:min(100%,340px)}
 .fridge-product-options{display:grid;gap:6px;max-height:180px;overflow:auto;margin-top:8px}
 .fridge-product-options label{display:flex;gap:8px;align-items:center;min-height:30px}
+.emergency-cashier{min-height:100dvh;padding:14px;background:var(--bg)}
+.emergency-cashier > .panel{max-width:680px;margin:0 auto}
+.emergency-access{padding:16px;margin:10px 0}
+.emergency-access summary{font-weight:700;cursor:pointer;margin-bottom:8px}
+.emergency-access .expbtns{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.emergency-fields,.emergency-fields label{display:grid;gap:7px}
+.emergency-fields{gap:12px}
+.emergency-fields :is(.input,.select){min-width:0;width:100%;font-size:16px}
+.emergency-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.emergency-toolbar .btn{flex-shrink:0}
+.emergency-products{display:grid;gap:6px;max-height:34vh;overflow:auto}
+.emergency-products .btn{justify-content:space-between;min-height:44px;height:auto;white-space:normal;text-align:left}
+.emergency-products .btn span:last-child{text-align:right;flex-shrink:0}
 @media(max-width:640px){
   .mobile-count-list{overflow:visible;border:0}
   .mobile-count-list :is(.tbl,.table){display:block;min-width:0;width:100%}
@@ -7550,6 +7563,182 @@ function EnvironmentBadge({ mode, compact }) {
 /*  App                                                               */
 /* ================================================================== */
 export default function VisionPOS() {
+  return new URLSearchParams(window.location.search).get("cashier") === "emergency"
+    ? <EmergencyCashier /> : <VisionPOSWorkspace />;
+}
+
+function EmergencyCashier() {
+  const [account, setAccount] = useState(null);
+  const [token, setToken] = useState("");
+  const [catalog, setCatalog] = useState(null);
+  const [service, setService] = useState("");
+  const [query, setQuery] = useState("");
+  const [cart, setCart] = useState({});
+  const [customer, setCustomer] = useState("");
+  const [payment, setPayment] = useState("cash");
+  const [receipt, setReceipt] = useState(null);
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState(null);
+  const [scanner, setScanner] = useState(false);
+  const requestInFlight = useRef(false);
+  const products = catalog?.products || [];
+  const price = (product) => service === "takeaway" ? product.takeawayPriceCents : product.priceCents;
+  const lines = Object.entries(cart).flatMap(([productId, qty]) => {
+    const product = products.find((item) => item.id === productId);
+    return product ? [{ productId, qty, name: product.name, priceCents: price(product) }] : [];
+  });
+  const total = lines.reduce((sum, line) => sum + line.qty * (line.priceCents || 0), 0);
+  const matches = products.filter((product) => [product.name, product.sku, product.barcode, ...(product.barcodes || [])]
+    .some((value) => String(value || "").toLowerCase().includes(query.trim().toLowerCase()))).slice(0, 40);
+  const requestKey = (id) => "visionpos:emergency-checkout:" + id;
+  const describe = (error) => ({
+    emergency_access_unavailable: "Emergency access is off, expired, or unavailable for this account.",
+    invalid_credentials: "Check your cashier email or phone number and password.",
+    insufficient_role: "Sign in with an approved cashier account.",
+    emergency_stock_changed: "Available stock changed. Review your cart and try again.",
+    emergency_price_changed: "The price changed or is below cost. Review the current prices before retrying.",
+    inventory_write_busy_retry: "The till is busy. Retry this sale in a moment.",
+    invalid_or_missing_user_session: "Your session expired. Sign in again to retry the same sale.",
+  }[error.message] || "The server could not confirm the request. Check your connection.");
+  const api = async (path, sessionToken, body) => {
+    const response = await syncFetch(syncConfig().apiBaseUrl + "/api/sync/emergency-cashier/" + path, {
+      method: body ? "POST" : "GET", cache: "no-store",
+      headers: { "X-Session-Token": sessionToken, ...(body ? { "Content-Type": "application/json" } : {}) },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    const result = await response.json();
+    if (!response.ok) throw Object.assign(new Error(result.error || "request_failed"), { status: response.status });
+    return result;
+  };
+  const loadCatalog = async (sessionToken = token) => {
+    const result = await api("catalog", sessionToken);
+    setCatalog(result);
+    return result;
+  };
+  const login = async (event) => {
+    event.preventDefault();
+    if (requestInFlight.current) return;
+    const fields = new FormData(event.currentTarget);
+    requestInFlight.current = true;
+    setBusy(true);
+    setMessage("");
+    try {
+      const login = await cloudLogin({ identifier: fields.get("identifier"), password: fields.get("password") });
+      if (!login.sessionToken || login.account?.kind !== "cashier") throw new Error("insufficient_role");
+      let saved = null;
+      try { saved = JSON.parse(sessionStorage.getItem(requestKey(login.account.id)) || "null"); } catch (_) {}
+      let result;
+      try { result = await loadCatalog(login.sessionToken); }
+      catch (error) { if (!saved) throw error; }
+      setToken(login.sessionToken);
+      setAccount(login.account);
+      setPending(saved);
+      setService(result?.takeaway ? "" : "dine_in");
+    } catch (error) { setMessage(describe(error)); }
+    finally { requestInFlight.current = false; setBusy(false); }
+  };
+  const add = (product) => {
+    if (!service || !price(product) || Number(cart[product.id] || 0) >= product.stockQty) return false;
+    setCart((current) => ({ ...current, [product.id]: (current[product.id] || 0) + 1 }));
+    setMessage("");
+    return true;
+  };
+  const submit = async (event) => {
+    event.preventDefault();
+    if (requestInFlight.current || (!pending && (!lines.length || lines.length !== Object.keys(cart).length))) return;
+    const body = pending || { requestId: crypto.randomUUID(), serviceType: service, paymentMethod: payment,
+      customerName: customer.trim() || "Walk-in",
+      items: lines.map(({ productId, qty, priceCents }) => ({ productId, qty, priceCents })) };
+    requestInFlight.current = true;
+    setBusy(true);
+    setMessage("");
+    setReceipt(null);
+    setPending(body);
+    try {
+      sessionStorage.setItem(requestKey(account.id), JSON.stringify(body));
+      const saved = await api("checkout", token, body);
+      setReceipt(saved);
+      setCart({});
+      setCustomer("");
+      sessionStorage.removeItem(requestKey(account.id));
+      setPending(null);
+      await loadCatalog().catch(() => setCatalog(null));
+    } catch (error) {
+      if (["emergency_stock_changed", "emergency_price_changed", "emergency_sale_invalid", "takeaway_cashier_not_enabled",
+        "emergency_access_unavailable", "emergency_request_conflict"].includes(error.message)) {
+        sessionStorage.removeItem(requestKey(account.id));
+        setPending(null);
+        await loadCatalog().catch(() => setCatalog(null));
+      }
+      setMessage(describe(error));
+    } finally { requestInFlight.current = false; setBusy(false); }
+  };
+  return <main className="vpos emergency-cashier"><style>{css}</style>
+    <div className="panel emergency-access">
+      <h1>Emergency Cashier</h1>
+      {account && <div className="emergency-toolbar">
+        <span>{account.name} · {catalog?.branchName || "Cape Town"}{catalog ? " · Until " + dt(catalog.expiresAt) : ""}</span>
+        <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => {
+          setBusy(true);
+          void authApi("/api/auth/logout", { sessionToken: token }).catch(() => {}).finally(() => window.location.reload());
+        }}>Sign out</button>
+      </div>}
+      {message && <p role="alert">{message}</p>}
+      {receipt && <p role="status"><b>{receipt.number}</b> · {fmt(receipt.totalCents, "KES")} · {receipt.paidCents ? "Cash paid" : "Unpaid invoice"}</p>}
+      {!account ? <form className="emergency-fields" onSubmit={login}>
+        <label>Email or phone<input className="input" name="identifier" required autoComplete="username" /></label>
+        <label>Password<input className="input" name="password" type="password" required autoComplete="current-password" /></label>
+        <button className="btn btn-primary" disabled={busy}>Sign in</button>
+      </form> : <form className="emergency-fields" onSubmit={submit}>
+        {pending ? <p>Retry the pending sale to check whether the server saved it.</p> : catalog && <>
+          {catalog.takeaway && <label>Service<select className="select" value={service} disabled={lines.length > 0 || busy}
+            onChange={(event) => setService(event.target.value)} required>
+            <option value="">Choose service</option><option value="dine_in">Dine in</option><option value="takeaway">Take away</option>
+          </select></label>}
+          {service && <>
+            <div className="emergency-toolbar"><input className="input" aria-label="Find product" placeholder="Search name, SKU, or barcode"
+              value={query} onChange={(event) => setQuery(event.target.value)} />
+              <button type="button" className="btn btn-ghost" onClick={() => setScanner(true)}><Camera /> Scan</button>
+            </div>
+            <div className="emergency-products">
+              {matches.map((p) => <button key={p.id} type="button" className="btn btn-ghost" disabled={!price(p) || p.stockQty <= (cart[p.id] || 0)}
+                onClick={() => add(p)}><span>{p.name}</span><span>{fmt(price(p) || 0, "KES")} · {p.stockQty} in stock</span></button>)}
+            </div>
+            {lines.map((line) => <div className="emergency-toolbar" key={line.productId}>
+              <span>{line.name} × {line.qty}</span><button type="button" className="btn xs btn-ghost" aria-label={"Remove one " + line.name}
+                onClick={() => setCart((current) => {
+                  const next = { ...current };
+                  if (next[line.productId] > 1) next[line.productId] -= 1; else delete next[line.productId];
+                  return next;
+                })}>−</button>
+            </div>)}
+            {Object.keys(cart).length > 0 && <button type="button" className="btn btn-ghost" onClick={() => setCart({})}>Clear cart</button>}
+            <label>Customer<input className="input" value={customer} onChange={(event) => setCustomer(event.target.value)}
+              required={payment === "invoice"} maxLength={120} placeholder={payment === "cash" ? "Walk-in" : "Customer name"} /></label>
+            <label>Payment<select className="select" value={payment} onChange={(event) => setPayment(event.target.value)}>
+              <option value="cash">Cash received</option><option value="invoice">Unpaid invoice</option>
+            </select></label>
+          </>}
+        </>}
+        {(pending || catalog) && <button className="btn btn-primary" disabled={busy || (!pending && (!service || !lines.length))}>
+          {busy ? "Checking sale…" : pending ? "Retry pending sale" : "Save sale · " + fmt(total, "KES")}
+        </button>}
+        {!pending && <button type="button" className="btn btn-ghost" onClick={() => loadCatalog().then(() => setMessage("")).catch((error) => setMessage(describe(error)))}>Refresh stock</button>}
+      </form>}
+    </div>
+    {scanner && <CameraBarcodeScanner onClose={() => setScanner(false)} onScan={(barcode) => {
+      const product = products.find((p) => productMatchesBarcode(p, barcode));
+      if (product && add(product)) { setScanner(false); return true; }
+      setQuery(barcode);
+      setMessage("Barcode not available for this sale.");
+      setScanner(false);
+      return false;
+    }} />}
+  </main>;
+}
+
+function VisionPOSWorkspace() {
   const [data, setData] = useState(null);
   const dataRef = useRef(null);
   const [adminBranchId, setAdminBranchId] = useState(loadDeviceAdminBranchId);
@@ -16975,6 +17164,49 @@ function CustomersTab({ data, branch }) {
     </div>
   );
 }
+function EmergencyCashierAccess({ branch, data, update }) {
+  const [cashierIds, setCashierIds] = useState(() => branch.emergencyCashierIds || []);
+  const [minutes, setMinutes] = useState(120);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const cashiers = branchCashiers(data, branch.id);
+  const availableIds = cashierIds.filter((id) => cashiers.some((cashier) => cashier.id === id));
+  const save = async (duration) => {
+    setBusy(true);
+    setMessage("");
+    try {
+      const result = await authApi("/api/sync/emergency-cashier/access", { cashierIds: availableIds, minutes: duration }, { session: true });
+      update((current) => ({ ...current, branches: current.branches.map((entry) => entry.id === branch.id
+        ? { ...entry, ...result.branch, synced: true } : entry) }), { skipSync: true });
+      setMessage(duration ? "Emergency access enabled." : "Emergency access ended.");
+    } catch (error) {
+      setMessage(error.message === "emergency_cashier_password_required"
+        ? "Each selected cashier needs an active account with a password and an email or phone number." : "Could not update emergency access.");
+    } finally { setBusy(false); }
+  };
+  return <details className="panel emergency-access">
+    <summary>Emergency Cashier · {branch.name}</summary>
+    <div className="sub">{branch.emergencyCashierUntil > Date.now() ? "Enabled until " + dt(branch.emergencyCashierUntil) : "Access is off"}</div>
+    <a href="?cashier=emergency" target="_blank" rel="noreferrer">Open browser cashier</a>
+    <div className="fridge-product-options">
+      {cashiers.map((cashier) => <label key={cashier.id}>
+        <input type="checkbox" disabled={busy} checked={cashierIds.includes(cashier.id)} onChange={(event) => {
+          const checked = event.target.checked;
+          setCashierIds((ids) => checked ? [...ids, cashier.id] : ids.filter((id) => id !== cashier.id));
+        }} /> {cashier.name}
+      </label>)}
+    </div>
+    <div className="expbtns">
+      <select className="select" aria-label="Emergency access duration" value={minutes} onChange={(event) => setMinutes(Number(event.target.value))}>
+        <option value={60}>1 hour</option><option value={120}>2 hours</option><option value={240}>4 hours</option><option value={480}>8 hours</option>
+      </select>
+      <button className="btn btn-primary" disabled={busy || branch.active === false || !availableIds.length} onClick={() => save(minutes)}>Enable emergency access</button>
+      <button className="btn btn-ghost" disabled={busy || !branch.emergencyCashierUntil} onClick={() => save(0)}>End access</button>
+    </div>
+    <div role="status">{message}</div>
+  </details>;
+}
+
 function BranchesTab({ data, update, canToggle }) {
   const [pendingBranchId, setPendingBranchId] = useState("");
   const [branchStatusError, setBranchStatusError] = useState("");
@@ -17058,6 +17290,8 @@ function BranchesTab({ data, update, canToggle }) {
           <button className="btn btn-primary" style={{ marginTop: 14 }} onClick={save}>{editId ? <><Check /> Update Branch</> : <><Plus /> Save Branch</>}</button>
           {editId && <button className="btn btn-ghost" style={{ marginTop: 8 }} onClick={reset}>Cancel edit</button>}
         </div>
+        {canToggle && data.branches.some(({ id }) => id === "b_cpt") && <EmergencyCashierAccess
+          branch={data.branches.find(({ id }) => id === "b_cpt")} data={data} update={update} />}
         {data.branches.map((b) => { const s = stats(b); const active = b.active !== false; return (
           <div className="brow" key={b.id}>
             <div className="meta" style={{ flex: 1 }}><div className="nm"><span className="bn">{b.name}</span><span className="bc">{(b.code || "—") + " / " + (b.location || b.name)}</span></div></div>
