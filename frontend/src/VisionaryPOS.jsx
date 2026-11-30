@@ -10337,6 +10337,7 @@ function invoiceWriteOffError(error) {
     case "invoice_write_off_balance_changed": return "The server has a different balance. Sync invoices and review the amounts before retrying.";
     case "invoice_already_written_off": return "This invoice already has a write-off. Sync to see its updated balance.";
     case "invoice_write_off_unavailable": return "An invoice is archived, voided, or awaiting void approval.";
+    case "invoice_write_off_ineligible": return "Write-offs are available for debts older than 90 days or debts assigned to a disabled cashier.";
     case "invoice_not_found": return "The server could not find an invoice in this branch. Sync invoices and retry.";
     case "unknown_type": return "The server does not support write-offs yet. Deploy the backend update and retry.";
     case "management_session_required":
@@ -10377,8 +10378,17 @@ function invoiceWriteOffEvent(invoice, reason) {
 
 function invoiceCanBeWrittenOff(data, invoice) {
   const { status } = invoiceVoidState(data, invoice.id);
-  return Boolean(invoice.branchId) && !invoice.archived && !invoice.writeOff
-    && status !== "pending" && status !== "approved" && invOutstanding(invoice) > 0;
+  if (!invoice.branchId || invoice.archived || invoice.writeOff || status === "pending" || status === "approved"
+    || invOutstanding(invoice) <= 0) return false;
+  if (!invoiceWasCarriedOver(data, invoice) && !invoice.carriedOver && invoice.status !== "debt") return false;
+  const issuedAt = invoiceIssuedTimestamp(invoice);
+  if (issuedAt > 0 && now() - issuedAt > 90 * 864e5) return true;
+  const cashiers = (data.employees || []).filter((employee) => employee.branchId === invoice.branchId
+    && String(employee.kind || employee.role || "").toLowerCase() === "cashier");
+  const matches = cashiers.filter((cashier) => invoice.cashierId
+    ? cashier.id === invoice.cashierId
+    : String(cashier.name || "").trim().toLowerCase() === invoiceCashierName(invoice).toLowerCase());
+  return matches.length === 1 && ["inactive", "disabled"].includes(matches[0].status);
 }
 
 function InvoicesTab({ data, update, branch, user, initialCashier = "all", initialFilter = "all", environmentMode = "test", onOpenDebtPayments }) {

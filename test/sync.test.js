@@ -3944,11 +3944,19 @@ test("16. operational reset rejects stale terminal writes and exposes the new ep
 });
 
 test("admin write-offs persist and sync separately from payments", async () => {
-  const invoices = ["first", "second"].map((suffix) => ({
+  const cashierId = "cashier-write-off-disabled";
+  await pool.query(
+    `INSERT INTO credentials (id, kind, name, branch_id, rights, password_hash, status)
+     VALUES ($1, 'cashier', 'Write-off Cashier', 'b_sip', '{}'::jsonb, $2, 'inactive')`,
+    [cashierId, await bcrypt.hash("Cashier@123", 10)]
+  );
+  const invoices = ["first", "second", "recent", "open"].map((suffix) => ({
     id: `invoice-write-off-test-${suffix}`,
     type: "invoice",
     branchId: "b_sip",
-    payload: { totalCents: 12500, paidCents: 2500, status: "debt",
+    payload: { totalCents: 12500, paidCents: 2500, status: suffix === "open" ? "open" : "debt",
+      ts: Date.now() + (suffix === "first" ? -91 : suffix === "open" ? 1 : -1) * 864e5,
+      ...(suffix === "second" || suffix === "open" ? { cashierId } : {}),
       items: [{ productId: "line-void-write-off-product", qty: 2, priceCents: 5000 }] },
   }));
   const writeOffs = invoices.map(({ id, branchId }, index) => ({
@@ -3959,7 +3967,13 @@ test("admin write-offs persist and sync separately from payments", async () => {
   }));
   await withAdminSession(request(app).post("/api/sync/push"))
     .send({ events: invoices }).expect(200)
-    .expect(({ body }) => assert.equal(body.accepted.length, 2));
+    .expect(({ body }) => assert.equal(body.accepted.length, invoices.length));
+  await withAdminSession(request(app).post("/api/sync/push"))
+    .send({ events: [writeOffs[1], writeOffs[2]], atomicWriteOff: true }).expect(409)
+    .expect(({ body }) => assert.equal(body.rejected[0]?.reason, "invoice_write_off_ineligible"));
+  await withAdminSession(request(app).post("/api/sync/push"))
+    .send({ events: [writeOffs[3]], atomicWriteOff: true }).expect(409)
+    .expect(({ body }) => assert.equal(body.rejected[0]?.reason, "invoice_write_off_ineligible"));
   const voidRequest = {
     id: "line-void-write-off-request",
     type: "invoiceLineVoidRequest",
@@ -3974,11 +3988,11 @@ test("admin write-offs persist and sync separately from payments", async () => {
     .send({ events: [voidRequest, voidDecision] }).expect(200)
     .expect(({ body }) => assert.deepEqual(body.accepted, [voidRequest.id, voidDecision.id]));
   await withAdminSession(request(app).post("/api/sync/push"))
-    .send({ events: writeOffs, atomicWriteOff: true }).expect(200)
-    .expect(({ body }) => assert.deepEqual(body.accepted, writeOffs.map(({ id }) => id)));
+    .send({ events: writeOffs.slice(0, 2), atomicWriteOff: true }).expect(200)
+    .expect(({ body }) => assert.deepEqual(body.accepted, writeOffs.slice(0, 2).map(({ id }) => id)));
   await withAdminSession(request(app).get("/api/sync/pull?since=0"))
     .expect(200).expect(({ body }) => {
-      for (const invoice of invoices) {
+      for (const invoice of invoices.slice(0, 2)) {
         assert.equal(body.events.find(({ id }) => id === invoice.id)?.payload.paidCents, 2500);
         const writeOff = body.events.find(({ id }) => id === `invoiceWriteOff:${invoice.id}`);
         assert.equal(writeOff?.payload.amountCents, writeOffs.find(({ payload }) => payload.invoiceId === invoice.id).payload.amountCents);

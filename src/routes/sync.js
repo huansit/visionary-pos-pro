@@ -1534,6 +1534,39 @@ async function invoiceVoidState(client, invoiceId, rows) {
   };
 }
 
+async function invoiceWriteOffEligible(client, invoice, branchId, referenceTs) {
+  const payload = recordPayload(invoice.payload);
+  const value = payload.ts ?? payload.issuedAt ?? payload.createdAt ?? payload.date;
+  const numeric = Number(value);
+  const issuedAt = numeric > 0 && Number.isFinite(numeric) ? numeric : Date.parse(value);
+  const carriedOver = payload.carriedOver === true || Number(payload.carriedOverAt) > 0
+    || Boolean(payload.closedDayId) || String(payload.status || "").toLowerCase() === "debt";
+  if (!carriedOver) {
+    if (!Number.isFinite(issuedAt)) return false;
+    const closes = await client.query(
+      `SELECT payload, client_ts, server_ts FROM events
+        WHERE type IN ('endOfDay', 'day_closed', 'end_of_day', 'endofday') AND branch_id = $1`,
+      [branchId]
+    );
+    const wasClosed = closes.rows.some((row) => {
+      const close = recordPayload(row.payload);
+      return Number(close.periodEndedAt || close.closedAt || close.ts || row.client_ts || row.server_ts) >= issuedAt;
+    });
+    if (!wasClosed) {
+      const settings = await client.query("SELECT payload FROM records WHERE type IN ('setting', 'settings') AND deleted = false");
+      if (!settings.rows.some((row) => Number(recordPayload(row.payload).lastEndDayByBranch?.[branchId]) >= issuedAt)) return false;
+    }
+  }
+  if (issuedAt > 0 && referenceTs - issuedAt > 90 * 864e5) return true;
+  const cashierId = String(payload.cashierId || "").trim();
+  const cashierName = String(payload.cashier || payload.cashierName || payload.soldBy || "").trim().toLowerCase();
+  if (!cashierId && !cashierName) return false;
+  const { rows } = cashierId
+    ? await client.query("SELECT status FROM credentials WHERE kind = 'cashier' AND branch_id = $1 AND id = $2", [branchId, cashierId])
+    : await client.query("SELECT status FROM credentials WHERE kind = 'cashier' AND branch_id = $1 AND LOWER(TRIM(name)) = $2", [branchId, cashierName]);
+  return rows.length === 1 && ["inactive", "disabled"].includes(rows[0].status);
+}
+
 async function processInvoiceWriteOff(client, event, req, deviceId, ts, batchLedger) {
   if (!req.account || !["owner", "admin"].includes(syncRole(req.account))) {
     throw syncEventError("admin_authorization_required");
@@ -1560,6 +1593,9 @@ async function processInvoiceWriteOff(client, event, req, deviceId, ts, batchLed
     const voidState = await invoiceVoidState(client, invoiceId, batchLedger?.byInvoice.get(invoiceId) ?? (batchLedger ? [] : undefined));
     if (voidState.approved || voidState.pending || invoice.payload?.archived === true) {
       throw syncEventError("invoice_write_off_unavailable");
+    }
+    if (!await invoiceWriteOffEligible(client, invoice, branchId, ts)) {
+      throw syncEventError("invoice_write_off_ineligible");
     }
     const settlements = batchLedger ? (batchLedger.byInvoice.get(invoiceId) || [])
       .filter(({ type }) => type === "invoiceSettlement")
