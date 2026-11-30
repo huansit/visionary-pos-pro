@@ -57,6 +57,9 @@ import {
   preloadCashierFingerprintTemplate,
   pullCatalog,
   pushCheckout,
+  prepareCheckout,
+  checkoutResultIsUncertain,
+  clearTerminalSyncCache,
   pushExpense,
   requestInvoiceVoid,
   requestStockTransfer,
@@ -807,6 +810,8 @@ export default function App() {
   const [receipt, setReceipt] = useState<Receipt | null>(null);
   const [lastReceipt, setLastReceipt] = useState<Receipt | null>(null);
   const [checkoutFingerprintOpen, setCheckoutFingerprintOpen] = useState(false);
+  const pendingCheckout = useRef<{ terminalId: string; cashierId: string; receipt: Receipt; request: ReturnType<typeof prepareCheckout> } | null>(null);
+  const checkoutSubmitting = useRef(false);
   const [scannerOn, setScannerOn] = useState(true);
   const [expenseOpen, setExpenseOpen] = useState(false);
   const [mpesaOpen, setMpesaOpen] = useState(false);
@@ -1408,6 +1413,7 @@ export default function App() {
 
   async function rebuildDeviceCache(nextTerminal: TerminalCredentials) {
     // Replace the saved catalogue only after the cloud returns fresh data.
+    clearTerminalSyncCache(nextTerminal);
     const refreshed = await refreshCatalog(nextTerminal, { silent: true });
     if (refreshed) clearFingerprintTemplateCache();
     return refreshed;
@@ -1465,7 +1471,7 @@ export default function App() {
   }
 
   function addToCart(product: Product) {
-    if (choosingService) return false;
+    if (choosingService || pendingCheckout.current || checkoutSubmitting.current) return false;
     const currentQty = cart[product.id]?.qty || 0;
     const blocked = productSaleBlockReason(pricedProduct(product), currentQty);
     if (blocked) {
@@ -1486,6 +1492,7 @@ export default function App() {
   }
 
   function changeQty(productId: string, delta: number) {
+    if (pendingCheckout.current || checkoutSubmitting.current) return;
     setCart((current) => {
       const line = current[productId];
       if (!line) return current;
@@ -1507,14 +1514,19 @@ export default function App() {
   }
 
   function completeSale() {
-    if (!terminal || !account || !canCompleteSale) return;
+    if (!terminal || !account || (!canCompleteSale && !pendingCheckout.current)) return;
     setCheckoutFingerprintOpen(true);
   }
 
   async function issueInvoiceAfterAuthorization(authorize: () => Promise<void>) {
-    if (!terminal || !account || !canCompleteSale) return;
+    if (!terminal || !account || (!canCompleteSale && !pendingCheckout.current)) return;
+    if (checkoutSubmitting.current) return;
+    const pending = pendingCheckout.current;
+    if (pending && (pending.terminalId !== terminal.uuid || pending.cashierId !== account.id)) {
+      throw new Error("The previous checkout must be confirmed by the cashier who started it.");
+    }
     setError("");
-    const unavailable = cartLines.find((line) => productSaleBlockReason(line.product, line.qty - 1));
+    const unavailable = !pending && cartLines.find((line) => productSaleBlockReason(line.product, line.qty - 1));
     if (unavailable) {
       setError(productSaleBlockReason(unavailable.product, unavailable.qty - 1));
       setStatus("Sale blocked by stock control.");
@@ -1522,7 +1534,7 @@ export default function App() {
       return;
     }
     const receiptNumber = `RCP-${terminal.branchId.toUpperCase()}-${Date.now().toString().slice(-6)}`;
-    const nextReceipt: Receipt = {
+    const nextReceipt: Receipt = pending?.receipt || {
       number: receiptNumber,
       serviceType: takeaway ? "takeaway" : "dine_in",
       branchName: branch?.name || terminal.branchId,
@@ -1539,9 +1551,16 @@ export default function App() {
         unitCostCents: line.product.costCents
       }))
     };
+    checkoutSubmitting.current = true;
+    let sent = false;
     try {
       await authorize();
-      const assignedReceiptNumber = await pushCheckout(terminal, account, nextReceipt);
+      const request = pending?.request || prepareCheckout(terminal, account, nextReceipt);
+      pendingCheckout.current = { terminalId: terminal.uuid, cashierId: account.id, receipt: nextReceipt, request };
+      setStatus("Waiting for cloud confirmation…");
+      sent = true;
+      const assignedReceiptNumber = await pushCheckout(terminal, request);
+      pendingCheckout.current = null;
       const issuedReceipt = { ...nextReceipt, number: assignedReceiptNumber };
       setReceipt(issuedReceipt);
       setLastReceipt(issuedReceipt);
@@ -1551,10 +1570,15 @@ export default function App() {
       setStatus(`Open invoice ${assignedReceiptNumber} issued.`);
       refreshCatalog(terminal);
     } catch (err) {
-      const message = `Checkout failed: ${String(err).replace(/^Error:\s*/, "")}`;
+      const uncertain = Boolean(pending || (sent && checkoutResultIsUncertain(err)));
+      if (sent && !uncertain) pendingCheckout.current = null;
+      const message = uncertain
+        ? "Checkout is awaiting confirmation. Retry the same invoice to retrieve its cloud receipt."
+        : `Checkout failed: ${String(err).replace(/^Error:\s*/, "")}`;
       setError(message);
       throw new Error(message);
     } finally {
+      checkoutSubmitting.current = false;
       focusSearch();
     }
   }
@@ -1771,7 +1795,6 @@ export default function App() {
                   {cashierDebtCount > 0 && <b>{cashierDebtCount}</b>}
                 </button>
                 <button onClick={() => lastReceipt ? setReceipt(lastReceipt) : setStatus("No receipt to reprint yet.")} title="Reprint receipt"><FileText size={18} /></button>
-                <button type="button" aria-label="Clear cache" title="Clear cache and refresh from cloud" disabled={clearingCache} onClick={clearDeviceCache}><RefreshCw size={18} /></button>
                 <button className="mini-logout" onClick={() => handleLogout()} title="Logout"><LogOut size={18} /></button>
               </div>
             </>
@@ -1948,9 +1971,6 @@ export default function App() {
                 <button className="rail-update-pill" onClick={restartForUpdate}>Update</button>
               )}
             </div>
-            <button type="button" className="rail-logout-small" disabled={clearingCache} onClick={clearDeviceCache}>
-              <RefreshCw size={15} />{clearingCache ? "Clearing…" : "Clear cache"}
-            </button>
             <button className="rail-logout-small" onClick={() => handleLogout()}><LogOut size={15} />Logout</button>
           </footer>
           </>
@@ -1973,6 +1993,9 @@ export default function App() {
                 />
               </label>
               <button className={"scanner-toggle" + (scannerOn ? " on" : "")} onClick={() => setScannerOn((value) => !value)}><Barcode size={20} />Scanner</button>
+              <button type="button" className="scanner-toggle cashier-cache-button" disabled={clearingCache} onClick={clearDeviceCache}>
+                <RefreshCw size={17} aria-hidden="true" />{clearingCache ? "Clearing…" : "Clear cache"}
+              </button>
             </div>
             {canChooseService && <label className="cashier-service-choice">
               <span>Service</span>
@@ -2071,10 +2094,10 @@ export default function App() {
           )}
           <div className="subtotal"><span>Subtotal</span><b>{money(totalCents)}</b></div>
           <div className="total-row"><span>Total</span><strong>{money(totalCents)}</strong></div>
-          <button className="checkout" disabled={!canCompleteSale} onClick={completeSale}><Check size={21} />Issue invoice <span>F4</span></button>
+          <button className="checkout" disabled={!canCompleteSale && !pendingCheckout.current} onClick={completeSale}><Check size={21} />{pendingCheckout.current ? "Retry invoice" : "Issue invoice"} <span>F4</span></button>
           <div className="cart-actions">
-            <button disabled={!cartLines.length || creditLocked} onClick={() => { setCart({}); setCustomerName(""); setStatus("Sale held. Start a new invoice when ready."); }}>Hold</button>
-            <button disabled={!cartLines.length && !customerName} onClick={() => { setCart({}); setCustomerName(""); setQuery(""); focusSearch(); }}>Clear</button>
+            <button disabled={Boolean(pendingCheckout.current) || !cartLines.length || creditLocked} onClick={() => { setCart({}); setCustomerName(""); setStatus("Sale held. Start a new invoice when ready."); }}>Hold</button>
+            <button disabled={Boolean(pendingCheckout.current) || (!cartLines.length && !customerName)} onClick={() => { setCart({}); setCustomerName(""); setQuery(""); focusSearch(); }}>Clear</button>
           </div>
           {cartLines.length > 0 && !customerName.trim() && <p className="hint">Enter a customer name / identifier to issue the invoice.</p>}
         </aside>

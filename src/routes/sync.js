@@ -534,6 +534,10 @@ async function terminalCatalog(req, res, auditTakeaway = false) {
   const branchId = auditTakeaway ? "b_cpt" : req.deviceBranchId;
   const takeawaySource = branchId === "b_cpt" ? "b_sip" : null;
   if (!branchId) return res.status(403).json({ error: "terminal_branch_required" });
+  const catalogVersion = getRealtimeVersion();
+  if (!auditTakeaway && String(req.query.version || "") === String(catalogVersion)) {
+    return res.json({ unchanged: true, version: catalogVersion, resetEpoch: await operationalResetEpoch() });
+  }
 
   try {
     // Terminals need a minimal, organisation-wide directory to create a
@@ -806,6 +810,7 @@ async function terminalCatalog(req, res, auditTakeaway = false) {
       branches,
       products,
       total: products.length,
+      version: catalogVersion,
       dayClosedAt,
       businessDays,
       carriedOverInvoiceIds,
@@ -2402,6 +2407,17 @@ router.post("/push", requireSyncWrite, async (req, res) => {
   let events = Array.isArray(req.body?.events) ? req.body.events : null;
   if (!events) return res.status(400).json({ error: "events_array_required" });
   const atomicWriteOff = req.body?.atomicWriteOff === true;
+  const atomicCheckout = req.body?.atomicCheckout === true;
+  if (atomicCheckout) {
+    const [invoice, ...movements] = events;
+    if (!req.deviceId || atomicWriteOff || invoice?.type !== "invoice" || !invoice.id || !movements.length
+      || eventBranchId(invoice) !== req.deviceBranchId
+      || !movements.every((event) => event?.type === "stockMovement" && event.id
+        && event.payload?.invoiceId === invoice.id && eventBranchId(event) === req.deviceBranchId)
+      || new Set(events.map(({ id }) => id)).size !== events.length) {
+      return res.status(400).json({ error: "checkout_batch_invalid" });
+    }
+  }
   if (atomicWriteOff) {
     const branchId = eventBranchId(events[0]);
     if (!branchId || !events.every((event) => event?.type === "invoiceWriteOff"
@@ -2764,9 +2780,23 @@ router.post("/push", requireSyncWrite, async (req, res) => {
       }
     }
 
-    if (atomicWriteOff && rejected.length) {
+    if ((atomicWriteOff || atomicCheckout) && rejected.length) {
       await client.query("ROLLBACK");
-      return res.status(409).json({ error: "invoice_write_off_batch_rejected", rejected });
+      return res.status(409).json({ error: atomicCheckout ? "checkout_batch_rejected" : "invoice_write_off_batch_rejected", rejected });
+    }
+    if (atomicCheckout) {
+      const invoiceId = events[0].id;
+      const stored = await client.query(
+        "SELECT payload FROM events WHERE id = $1 AND type = 'invoice' AND branch_id = $2 AND device_id = $3"
+          + (isMySql ? " FOR UPDATE" : ""),
+        [invoiceId, req.deviceBranchId, req.deviceId]
+      );
+      const number = String(stored.rows[0]?.payload?.number || "");
+      if (!number) {
+        await client.query("ROLLBACK");
+        return res.status(409).json({ error: "checkout_receipt_unavailable" });
+      }
+      invoiceNumbers[invoiceId] = number;
     }
     if (req.deviceId) {
       await client.query(`UPDATE devices SET last_seen_at = ${isMySql ? "NOW()" : "now()"} WHERE device_id = $1`, [req.deviceId]);

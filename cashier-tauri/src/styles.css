@@ -10125,3 +10125,11 @@ body {
 .cashier-service-wallets .takeaway{color:#8b3812;background:#fff1e7}
 .cashier-service-wallets span{font-size:11px;font-weight:750}
 .cashier-service-wallets strong{font-size:14px;overflow-wrap:anywhere}
+
+.workstation .products-panel .search-row { grid-template-columns: minmax(0, 1fr) auto auto; }
+.workstation .cashier-cache-button { white-space: nowrap; min-height: 40px; padding-inline: 10px; }
+@media (max-width: 1100px) {
+  .workstation .products-panel .search-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .workstation .products-panel .search-row .searchbar { grid-column: 1 / -1; }
+  .workstation .products-panel .search-row .scanner-toggle { width: 100%; min-width: 0; }
+}

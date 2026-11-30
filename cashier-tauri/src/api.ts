@@ -1145,6 +1145,28 @@ export async function listInvoiceCashDepositOffsets(
   return offsetsByInvoiceId;
 }
 
+type TerminalCatalogPayload = {
+  branches?: Branch[];
+  products?: Product[];
+  businessDays?: BusinessDayPeriod[];
+  dayClosedAt?: number | null;
+  carriedOverInvoiceIds?: string[];
+  resetEpoch?: string;
+  version?: number;
+  unchanged?: boolean;
+};
+
+const terminalSyncCache = new Map<string, {
+  cursor: number;
+  resetEpoch: string;
+  events: any[];
+  catalog: TerminalCatalogPayload | null;
+}>();
+
+export function clearTerminalSyncCache(terminal: TerminalCredentials) {
+  terminalSyncCache.delete(terminal.uuid + ":" + terminal.branchId);
+}
+
 export async function pullCatalog(
   terminal: TerminalCredentials,
   options: { sessionToken?: string; branchId?: string } = {}
@@ -1163,9 +1185,13 @@ export async function pullCatalog(
   const readHeaders: HeadersInit = managementSession
     ? { "Content-Type": "application/json", "Cache-Control": "no-store", "Pragma": "no-cache", "X-Session-Token": managementSession }
     : terminalHeaders(terminal);
-  let cursor = 0;
+  const cacheKey = terminal.uuid + ":" + targetBranchId;
+  const cached = managementSession ? undefined : terminalSyncCache.get(cacheKey);
+  let cursor = cached?.cursor || 0;
+  let resetEpoch = cached?.resetEpoch ?? readResetEpoch(terminal);
   let hasMore = true;
-  const events: Array<any> = [];
+  let events = cached?.events || [];
+  let normalizedCatalog: TerminalCatalogPayload | null = null;
   let serverCatalogProducts: Product[] | null = null;
   let serverBusinessDays: BusinessDayPeriod[] = [];
   let catalogDayClosedAt: number | null = null;
@@ -1176,18 +1202,20 @@ export async function pullCatalog(
   // use the existing organisation-wide, authenticated user session; no
   // terminal permission is expanded or reused for another branch.
   if (!managementSession) try {
-    const catalog = await jsonFetch<{
-      branches?: Branch[];
-      products?: Product[];
-      businessDays?: BusinessDayPeriod[];
-      dayClosedAt?: number | null;
-      carriedOverInvoiceIds?: string[];
-      resetEpoch?: string;
-    }>(`/api/sync/catalog?t=${Date.now()}`, {
+    const version = cached?.catalog?.version;
+    const response = await jsonFetch<TerminalCatalogPayload>(`/api/sync/catalog?t=${Date.now()}${version ? "&version=" + version : ""}`, {
       method: "GET",
       headers: readHeaders
     });
-    writeResetEpoch(terminal, catalog.resetEpoch);
+    const catalog = response.unchanged && cached?.catalog ? cached.catalog : response;
+    normalizedCatalog = catalog;
+    const currentEpoch = String(response.resetEpoch || "");
+    if (currentEpoch !== resetEpoch) {
+      cursor = 0;
+      events = [];
+      resetEpoch = currentEpoch;
+    }
+    writeResetEpoch(terminal, currentEpoch);
     const closeCandidate = Number(catalog.dayClosedAt || 0);
     catalogDayClosedAt = Number.isFinite(closeCandidate) && closeCandidate > 0 ? closeCandidate : null;
     carriedOverInvoiceIds = new Set(
@@ -1228,6 +1256,7 @@ export async function pullCatalog(
         .filter((period) => period.branchId === targetBranchId && period.startedAt > 0 && period.endedAt > period.startedAt);
     }
   } catch (error) {
+    if (cached?.catalog) throw error;
     console.warn("[visionpos] normalized catalog unavailable; using sync stream fallback", error);
   }
 
@@ -1236,8 +1265,15 @@ export async function pullCatalog(
       method: "GET",
       headers: readHeaders
     });
-    writeResetEpoch(terminal, data.resetEpoch);
-    events.push(...(data.events || []));
+    const currentEpoch = String(data.resetEpoch || "");
+    if (currentEpoch !== resetEpoch && cursor > 0) {
+      writeResetEpoch(terminal, currentEpoch);
+      clearTerminalSyncCache(terminal);
+      throw new Error("Stock data changed during sync. Retry the refresh.");
+    }
+    resetEpoch = currentEpoch;
+    writeResetEpoch(terminal, currentEpoch);
+    if (data.events?.length) events = events.concat(data.events);
     hasMore = Boolean(data.hasMore && data.cursor && data.cursor !== cursor);
     cursor = Number(data.cursor || cursor);
   }
@@ -1620,6 +1656,7 @@ export async function pullCatalog(
   const businessDays = Array.from(businessDayRecords.values())
     .sort((a, b) => b.endedAt - a.endedAt);
 
+  if (!managementSession) terminalSyncCache.set(cacheKey, { cursor, resetEpoch, events, catalog: normalizedCatalog });
   return { branches, invoices, products, cashierJointDebts, stockTransferRequests, expenseCategories, businessDays, dayClosedAt };
 }
 
@@ -1650,8 +1687,8 @@ function assertSyncAccepted(
   }
 }
 
-export async function pushCheckout(terminal: TerminalCredentials, account: Account, receipt: Receipt): Promise<string> {
-  const ts = Date.now();
+export function prepareCheckout(terminal: TerminalCredentials, account: Account, receipt: Receipt) {
+  const ts = receipt.ts;
   const invoiceId = uid("inv");
   const events = [
     {
@@ -1695,9 +1732,34 @@ export async function pushCheckout(terminal: TerminalCredentials, account: Accou
     }))
   ];
 
-  const result = await pushSyncEvents(terminal, events);
-  assertSyncAccepted(result, events);
-  return result.invoiceNumbers?.[invoiceId] || receipt.number;
+  return { invoiceId, events, resetEpoch: readResetEpoch(terminal) };
+}
+
+export function checkoutResultIsUncertain(error: unknown) {
+  return !(error instanceof ApiRequestError) || [408, 425, 429, 500, 502, 503, 504].includes(error.status);
+}
+
+export async function pushCheckout(terminal: TerminalCredentials, checkout: ReturnType<typeof prepareCheckout>): Promise<string> {
+  const submit = () => jsonFetch<SyncPushResult>("/api/sync/push", {
+    method: "POST",
+    headers: terminalHeaders(terminal),
+    body: JSON.stringify({ events: checkout.events, resetEpoch: checkout.resetEpoch, atomicCheckout: true }),
+  });
+  let result;
+  try {
+    result = await submit();
+  } catch (error) {
+    if (!checkoutResultIsUncertain(error) || !navigator.onLine) throw error;
+    try {
+      result = await submit();
+    } catch {
+      throw new Error("Cloud confirmation unavailable for the original checkout.");
+    }
+  }
+  assertSyncAccepted(result, checkout.events);
+  const receiptNumber = result.invoiceNumbers?.[checkout.invoiceId];
+  if (!receiptNumber) throw new Error("Cloud receipt number is still unconfirmed.");
+  return receiptNumber;
 }
 
 export async function patchInvoiceNote(

@@ -1177,17 +1177,29 @@ test("5b. Cape Town terminal invoice reaches admin sync feed", async () => {
       type: "stockMovement",
       branchId: "b_cpt",
       clientTs: 3201,
-      payload: { productId: "prod-cpt-001", branchId: "b_cpt", qty: -1, reason: "Sale RCP-B_CPT-001" },
+      payload: { productId: "prod-cpt-001", branchId: "b_cpt", qty: -1, invoiceId: "inv-cpt-terminal-001", reason: "Sale RCP-B_CPT-001" },
     },
   ];
 
   const pushed = await withTerminalAuth(request(app).post("/api/sync/push"), capeTownTerminal)
-    .send({ events: saleEvents })
+    .send({ events: saleEvents, atomicCheckout: true })
     .expect(200);
 
   assert.deepEqual(pushed.body.accepted.sort(), saleEvents.map((event) => event.id).sort());
   assert.equal(pushed.body.rejected.length, 0);
   assert.equal(pushed.body.invoiceNumbers["inv-cpt-terminal-001"], "RCP-CPT-000001");
+
+  const retried = await withTerminalAuth(request(app).post("/api/sync/push"), capeTownTerminal)
+    .send({ events: saleEvents, atomicCheckout: true }).expect(200);
+  assert.deepEqual(retried.body.invoiceNumbers, pushed.body.invoiceNumbers);
+  assert.deepEqual(retried.body.serverTs, pushed.body.serverTs);
+
+  const catalogue = await withTerminalAuth(request(app).get("/api/sync/catalog"), capeTownTerminal).expect(200);
+  await withTerminalAuth(request(app).get("/api/sync/catalog?version=" + catalogue.body.version), capeTownTerminal)
+    .expect(200).expect(({ body }) => {
+      assert.equal(body.unchanged, true);
+      assert.equal(body.products, undefined);
+    });
 
   await withAdminSession(request(app)
     .get("/api/sync/pull?since=0"))
