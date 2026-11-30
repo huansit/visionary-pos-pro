@@ -6132,6 +6132,31 @@ body{overscroll-behavior:none}
 .cape-sales-totals > div{display:grid;gap:2px;padding:5px 7px;border-radius:8px;background:var(--surface-2)}
 .cape-sales-totals small{color:var(--muted);font-size:12px}
 .cape-sales-totals strong{font-size:14px;overflow-wrap:anywhere}
+
+.cape-invoice-card{min-width:0;display:grid;gap:10px;padding:12px;border:1px solid var(--border);border-radius:12px;background:var(--surface)}
+.cape-invoice-heading{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;align-items:start}
+.cape-invoice-identity,.cape-invoice-totals{display:grid;min-width:0;gap:3px}
+.cape-invoice-identity strong{font-size:15px;overflow-wrap:anywhere}
+.cape-invoice-identity small,.cape-invoice-totals small{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+.cape-invoice-totals{justify-items:end;text-align:right}
+.cape-invoice-status{padding:2px 7px;border-radius:6px;background:var(--surface-2);font-size:11px;font-weight:750}
+.cape-invoice-status.paid{background:#e0f3e8;color:#1e543b}
+.cape-invoice-status.due{background:#fff0d9;color:#784614}
+.cape-invoice-actions{display:grid;gap:6px;min-width:0}
+.cape-invoice-actions details{min-width:0}
+.cape-invoice-actions summary{display:flex;align-items:center;gap:8px;min-height:44px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface-2);font-size:13px;font-weight:700;cursor:pointer;list-style:none}
+.cape-invoice-actions summary::-webkit-details-marker{display:none}
+.cape-invoice-actions summary svg:last-child{margin-inline-start:auto;flex-shrink:0}
+.cape-invoice-actions details[open]>summary svg:last-child{transform:rotate(180deg)}
+.cape-invoice-actions .cape-invoice-pay summary{background:#e0f3e8;color:#1e543b;border-color:#b7d7c6}
+.cape-invoice-actions form{display:grid;gap:8px;margin-top:6px;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--surface-2)}
+.cape-invoice-actions form label{display:grid;gap:5px;font-size:13px;font-weight:650}
+.cape-invoice-actions form .input{width:100%;min-width:0;box-sizing:border-box;font-size:16px}
+.cape-invoice-actions form textarea{min-height:72px;resize:vertical}
+.cape-invoice-actions form .btn{min-height:44px;justify-self:start;max-width:100%;white-space:normal}
+.cape-invoice-actions form p{margin:0;font-size:13px}
+.cape-invoice-filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));gap:6px}
+.cape-invoice-filters .select{min-width:0;width:100%;font-size:16px}
 .cape-sales-list{display:grid;gap:6px;max-height:45dvh;overflow:auto}
 @media(max-width:550px){.cape-sales-totals{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .cape-mpesa{display:grid;gap:10px;padding:14px}
@@ -8149,7 +8174,7 @@ function CapeTownVoidRequest({ invoice, token, onRequested }) {
     } finally { setBusy(false); }
   };
   return <details>
-    <summary>Request void</summary>
+    <summary>Request void <ChevronDown size={16} aria-hidden="true" /></summary>
     <form onSubmit={submit}>
       <label>Reason<textarea className="input" value={reason} required minLength={3} maxLength={240}
         onChange={(event) => setReason(event.target.value)} /></label>
@@ -8208,8 +8233,8 @@ function CapeTownInvoicePayment({ invoice, token, api, onPaid, onRefresh }) {
         : "Payment could not be applied. Check the invoice and receipt.");
     } finally { setBusy(false); }
   };
-  return <details>
-    <summary>Apply M-Pesa payment</summary>
+  return <details className="cape-invoice-pay">
+    <summary><Smartphone size={16} aria-hidden="true" /> Apply M-Pesa payment <ChevronDown size={16} aria-hidden="true" /></summary>
     <form onSubmit={submit}>
       <label>Last 4 receipt characters
         <input className="input" required maxLength={4} value={reference} disabled={busy || Boolean(retry.current)}
@@ -8223,7 +8248,7 @@ function CapeTownInvoicePayment({ invoice, token, api, onPaid, onRefresh }) {
       {message && <p role="alert" className={message === "Used code" ? "cape-used-code" : undefined}>
         {message === "Used code" && <X size={18} aria-hidden="true" />} {message}
       </p>}
-      <button className="btn xs btn-ghost" disabled={busy || (!match && !retry.current)}>
+      <button className="btn btn-primary" disabled={busy || (!match && !retry.current)}>
         {busy ? "Applying…" : retry.current ? "Retry payment" : "Confirm payment"}
       </button>
     </form>
@@ -8234,6 +8259,7 @@ function CapeTownCashierSales({ token, latestReceipt, businessDays, api, onPaid 
   const [data, setData] = useState(null);
   const [view, setView] = useState("");
   const [businessDay, setBusinessDay] = useState("all");
+  const [paymentStatus, setPaymentStatus] = useState("all");
   const [refresh, setRefresh] = useState(0);
   const [offset, setOffset] = useState(0);
   const [error, setError] = useState("");
@@ -8241,7 +8267,7 @@ function CapeTownCashierSales({ token, latestReceipt, businessDays, api, onPaid 
     let cancelled = false;
     const load = async () => {
       try {
-        const response = await syncFetch(syncConfig().apiBaseUrl + "/api/sync/emergency-cashier/sales?" + new URLSearchParams({ businessDay, offset }), {
+        const response = await syncFetch(syncConfig().apiBaseUrl + "/api/sync/emergency-cashier/sales?" + new URLSearchParams({ businessDay, offset, paymentStatus }), {
           headers: { "X-Session-Token": token }, cache: "no-store",
         });
         if (!response.ok) throw new Error(response.status === 401 || response.status === 403
@@ -8261,7 +8287,7 @@ function CapeTownCashierSales({ token, latestReceipt, businessDays, api, onPaid 
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", refreshVisible);
     };
-  }, [token, latestReceipt, refresh, businessDay, offset]);
+  }, [token, latestReceipt, refresh, businessDay, offset, paymentStatus]);
   const toggle = (next) => {
     setOffset(0);
     setView(view === next ? "" : next);
@@ -8288,16 +8314,38 @@ function CapeTownCashierSales({ token, latestReceipt, businessDays, api, onPaid 
         <button type="button" className="btn xs btn-ghost" aria-expanded={view === "invoices"} onClick={() => toggle("invoices")}>Invoices</button>
         <button type="button" className="btn xs btn-ghost" aria-expanded={view === "debts"} onClick={() => toggle("debts")}>Debts ({totals.debtCount})</button>
       </div>
-      {view === "invoices" && <CapeTownBusinessDayFilter businessDays={businessDays} value={businessDay} onChange={(day) => {
-        setData((current) => current && { ...current, invoices: null });
-        setOffset(0);
-        setBusinessDay(day);
-      }} />}
+      {view === "invoices" && <div className="cape-invoice-filters">
+        <CapeTownBusinessDayFilter businessDays={businessDays} value={businessDay} onChange={(day) => {
+          setData((current) => current && { ...current, invoices: null });
+          setOffset(0);
+          setBusinessDay(day);
+        }} />
+        <select className="select" aria-label="Invoice payment status" value={paymentStatus} onChange={(event) => {
+          setData((current) => current && { ...current, invoices: null });
+          setOffset(0);
+          setPaymentStatus(event.target.value);
+        }}>
+          <option value="all">All payment statuses</option>
+          <option value="paid">Paid</option>
+          <option value="unpaid">Unpaid</option>
+          <option value="partial">Partly paid</option>
+        </select>
+      </div>}
       {view && (entries?.length ? <div className="cape-sales-list" aria-label={view === "debts" ? "Recent debts" : "Recent invoices"}>
-        {entries.map((invoice) => <div className="cape-mpesa-row" key={invoice.id}>
-          <div><strong>{invoice.number}</strong><small>{invoice.customerName} · {dt(invoice.ts)}</small></div>
-          <div className="cape-mpesa-amount"><strong>{fmt(invoice.totalCents, "KES")}</strong>
-            <small>{invoice.status}{invoice.outstandingCents > 0 ? " · " + fmt(invoice.outstandingCents, "KES") + " due" : ""}</small>
+        {entries.map((invoice) => <article className="cape-invoice-card" key={invoice.id}>
+          <header className="cape-invoice-heading">
+            <div className="cape-invoice-identity">
+              <strong>{invoice.number}</strong>
+              <small>{invoice.customerName}</small>
+              <small>{dt(invoice.ts)}</small>
+            </div>
+            <div className="cape-invoice-totals">
+              <strong>{fmt(invoice.totalCents, "KES")}</strong>
+              <span className={"cape-invoice-status" + (invoice.status === "Paid" ? " paid" : invoice.outstandingCents > 0 ? " due" : "")}>{invoice.status}</span>
+              {invoice.outstandingCents > 0 && <small>{fmt(invoice.outstandingCents, "KES")} due</small>}
+            </div>
+          </header>
+          <div className="cape-invoice-actions">
             <CapeTownInvoicePayment invoice={invoice} token={token} api={api} onPaid={onPaid}
               onRefresh={() => setRefresh((value) => value + 1)} />
             <CapeTownVoidRequest invoice={invoice} token={token} onRequested={(id) => {
@@ -8306,7 +8354,7 @@ function CapeTownCashierSales({ token, latestReceipt, businessDays, api, onPaid 
               setRefresh((value) => value + 1);
             }} />
           </div>
-        </div>)}
+        </article>)}
       </div> : <p>{view === "debts" ? "No outstanding debts." : entries ? "No invoices found." : "Loading invoices…"}</p>)}
       {view && (offset > 0 || resultCount > pageSize) && <div className="cape-register-actions" aria-label="Invoice pages">
         <button type="button" className="btn xs btn-ghost" disabled={offset === 0}

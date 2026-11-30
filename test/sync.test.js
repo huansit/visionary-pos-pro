@@ -4150,6 +4150,18 @@ test("emergency browser checkout requires active access and saves a sale once", 
   await call("get", "sales").expect(200).expect(({ body }) => {
     assert.equal(body.invoices.find((invoice) => invoice.id === voidRequest.invoiceId)?.voidRequestPending, true);
   });
+  await call("get", "sales").query({ paymentStatus: "partial" }).expect(200).expect(({ body }) => {
+    assert.deepEqual(body.invoices.map((invoice) => invoice.id), ["cape-sales-debt"]);
+    assert.equal(body.invoiceCount, 1);
+    assert.equal(body.totals.salesCents, 6000);
+  });
+  await call("get", "sales").query({ paymentStatus: "paid" }).expect(200).expect(({ body }) => {
+    assert.equal(body.invoiceCount, 3);
+    assert.ok(body.invoices.every((invoice) => invoice.status === "Paid"));
+  });
+  await call("get", "sales").query({ paymentStatus: "unpaid" }).expect(200).expect(({ body }) => {
+    assert.equal(body.invoiceCount, 0);
+  });
   const closeId = "cape-cashier-business-day-test";
   const closedAt = Date.now() - 864e5;
   await withAdminSession(request(app).post("/api/sync/push")).send({ events: [{
@@ -4207,6 +4219,23 @@ test("emergency browser checkout requires active access and saves a sale once", 
     const invoice = body.invoices.find((entry) => entry.id === invoicePayment.invoiceId);
     assert.equal(invoice.status, "Paid");
     assert.equal(invoice.outstandingCents, 0);
+  });
+  // The active business day crosses midnight, so both terminal and web sales
+  // after the last close must be included even when their calendar dates differ.
+  const { businessDateValue, businessDateTimeBoundary } = await import("../frontend/src/admin/businessTime.js");
+  const midnight = Date.parse(businessDateTimeBoundary(businessDateValue() + "T00:00"));
+  const overnightSaleAt = midnight - 1;
+  await withAdminSession(request(app).post("/api/sync/push")).send({ events: [{
+    id: "cape-overnight-terminal", type: "invoice", branchId, clientTs: overnightSaleAt,
+    payload: { cashierId, branchId, ts: overnightSaleAt, serviceType: "dine_in", totalCents: 1705000, paidCents: 1705000 },
+  }] }).expect(200).expect(({ body }) => assert.ok(body.accepted.includes("cape-overnight-terminal")));
+  await call("get", "sales").query({ businessDay: "current" }).expect(200).expect(({ body }) => {
+    assert.ok(body.invoices.some((entry) => entry.id === "cape-overnight-terminal"));
+    assert.ok(body.invoices.some((entry) => entry.id === invoicePayment.invoiceId));
+    assert.ok(!body.invoices.some((entry) => entry.id === "cape-sales-debt"));
+    assert.equal(body.totals.dineInCents, body.invoices.filter((entry) => entry.serviceType === "dine_in")
+      .reduce((total, entry) => total + entry.totalCents, 0));
+    assert.equal(body.totals.salesCents, body.invoices.reduce((total, entry) => total + entry.totalCents, 0));
   });
   await request(app).get("/api/sync/pull").set("X-Session-Token", login.sessionToken).expect(401);
   await withAdminSession(request(app).post("/api/sync/emergency-cashier/access"))

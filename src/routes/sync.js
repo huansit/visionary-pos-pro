@@ -606,10 +606,15 @@ router.get("/emergency-cashier/sales", requireCapeTownCashierAccess, async (req,
     const paymentLedger = { byInvoice, releasedPaymentIds: releasedInvoicePaymentIds(related) };
     const { businessDays, dayClosedAt: lastClose } = await branchBusinessDays("b_cpt");
     const day = String(req.query.businessDay || "all");
+    const paymentStatus = String(req.query.paymentStatus || "all");
+    if (!["all", "paid", "unpaid", "partial"].includes(paymentStatus)) {
+      return res.status(400).json({ error: "invalid_invoice_payment_status" });
+    }
     const period = businessDays.find(({ id }) => id === day);
     if (!["all", "current"].includes(day) && !period) return res.status(400).json({ error: "invalid_business_day" });
     const totals = { count: 0, salesCents: 0, paidCents: 0, outstandingCents: 0, dineInCents: 0, takeawayCents: 0, debtCents: 0, debtCount: 0 };
     const today = businessDateValue(Date.now());
+    const inCurrentBusinessDay = (ts) => ts > 0 && (lastClose ? ts > lastClose : businessDateValue(ts) === today);
     const pageSize = 50;
     const offset = Math.min(Number.MAX_SAFE_INTEGER - pageSize, Math.max(0, Number.parseInt(req.query.offset, 10) || 0));
     let invoiceCount = 0;
@@ -627,13 +632,13 @@ router.get("/emergency-cashier/sales", requireCapeTownCashierAccess, async (req,
       const ts = Number(invoice.ts || row.client_ts || row.server_ts);
       const isDebt = outstandingCents > 0 && (invoice.carriedOver === true || Boolean(invoice.closedDayId)
         || Number(invoice.carriedOverAt) > 0 || String(invoice.status).toLowerCase() === "debt" || (ts > 0 && ts <= lastClose));
-      if (!voided && businessDateValue(ts) === today) {
+      if (!voided && inCurrentBusinessDay(ts)) {
         totals.count += 1;
         totals.salesCents += totalCents;
         totals.paidCents += paidCents;
         totals.outstandingCents += outstandingCents;
         if (invoice.serviceType === "takeaway") totals.takeawayCents += totalCents;
-        else totals.dineInCents += totalCents;
+        else if (invoice.serviceType === "dine_in") totals.dineInCents += totalCents;
       }
       const entry = {
         id: row.id, number: invoice.number || invoice.receiptNo || row.id, customerName: invoice.customerName || "Walk-in",
@@ -641,8 +646,10 @@ router.get("/emergency-cashier/sales", requireCapeTownCashierAccess, async (req,
         voidRequestPending: Boolean(voidState.pending),
         status: voided ? "Voided" : writtenOff ? "Write off" : outstandingCents === 0 ? "Paid" : isDebt ? "Debt" : paidCents > 0 ? "Partly paid" : "Unpaid",
       };
-      const inPeriod = day === "all" || (day === "current" ? ts > (lastClose || 0) : ts > period.startedAt && ts <= period.endedAt);
-      if (inPeriod && invoiceCount++ >= offset && invoices.length < pageSize) invoices.push(entry);
+      const inPeriod = day === "all" || (day === "current" ? inCurrentBusinessDay(ts) : ts > period.startedAt && ts <= period.endedAt);
+      const invoicePaymentStatus = outstandingCents === 0 ? "paid" : paidCents > 0 ? "partial" : "unpaid";
+      const matchesPayment = paymentStatus === "all" || (!voided && !writtenOff && invoicePaymentStatus === paymentStatus);
+      if (inPeriod && matchesPayment && invoiceCount++ >= offset && invoices.length < pageSize) invoices.push(entry);
       if (isDebt) {
         totals.debtCents += outstandingCents;
         if (totals.debtCount++ >= offset && debts.length < pageSize) debts.push(entry);
