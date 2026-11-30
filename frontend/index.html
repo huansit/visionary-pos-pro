@@ -9,6 +9,9 @@
         cashierUrl.pathname = "/cape-town-cashier/";
         cashierUrl.searchParams.delete("cashier");
         window.location.replace(cashierUrl.href);
+      } else if (["/", "/index.html"].includes(cashierUrl.pathname)) {
+        cashierUrl.pathname = "/admin/";
+        window.location.replace(cashierUrl.href);
       }
     </script>
     <meta name="theme-color" content="#111827" />

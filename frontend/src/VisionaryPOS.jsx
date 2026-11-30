@@ -6187,6 +6187,11 @@ body{overscroll-behavior:none}
 .cape-pin-card{display:grid;place-items:center;min-height:54px;border:1px solid #695647;border-radius:11px;background:#0e0c0c;color:#f0c487;font-size:22px}
 .cape-pin:focus-within .cape-pin-card.is-current{outline:2px solid #f0c487;outline-offset:2px}
 .cape-pin input{position:absolute;inset:0;width:100%;height:100%;opacity:0;font-size:16px;cursor:text}
+@media (pointer:coarse){
+  .cape-pin-cards{display:none}
+  .cape-pin input{position:static;display:block;box-sizing:border-box;min-height:54px;padding:0 12px;opacity:1;border:1px solid #695647;border-radius:11px;background:#0e0c0c;color:#fff8eb;letter-spacing:.35em}
+  .cape-pin input:focus{outline:2px solid #f0c487;outline-offset:2px}
+}
 .cape-login-form .btn{min-height:50px;justify-content:center;background:linear-gradient(110deg,#f5d9a4,#dca65e);color:#251709;font-weight:800}
 .cape-login-form .btn:focus-visible{outline:2px solid #fff2d3;outline-offset:3px}
 .cape-login-form [role=alert]{color:#ffc0b9;margin:0}
