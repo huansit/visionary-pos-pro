@@ -4189,6 +4189,25 @@ test("emergency browser checkout requires active access and saves a sale once", 
     assert.equal(invoice.status, "Partly paid");
     assert.equal(invoice.outstandingCents, 1500);
   });
+  await pool.query(
+    `INSERT INTO kopokopo_transactions
+      (id, webhook_event_id, reference, reference_last4, amount_cents, currency, status, branch_id)
+     VALUES ('cape-invoice-balance', 'cape-invoice-balance-event', 'CAPEBAB456', 'B456', 1500, 'KES', 'Received', $1)`, [branchId]
+  );
+  const invoicePayment = { invoiceId: "inv-emergency-" + partialSale.requestId, reference: "B456",
+    requestId: "9c023b87-8d34-4898-a870-1818f146b79d", expectedBalanceCents: 1500, approvedPaymentCents: 1500 };
+  await call("post", "invoice-payment").send({ ...invoicePayment, invoiceId: "cape-sales-other-cashier" }).expect(404);
+  await call("post", "invoice-payment").send({ ...invoicePayment, expectedBalanceCents: 1600 }).expect(409)
+    .expect(({ body }) => assert.equal(body.error, "emergency_invoice_balance_changed"));
+  const { body: settled } = await call("post", "invoice-payment").send(invoicePayment).expect(200);
+  assert.equal(settled.paidCents, 2000);
+  assert.equal(settled.number, partialReceipt.number);
+  await call("post", "invoice-payment").send(invoicePayment).expect(200).expect(settled);
+  await call("get", "sales").expect(200).expect(({ body }) => {
+    const invoice = body.invoices.find((entry) => entry.id === invoicePayment.invoiceId);
+    assert.equal(invoice.status, "Paid");
+    assert.equal(invoice.outstandingCents, 0);
+  });
   await request(app).get("/api/sync/pull").set("X-Session-Token", login.sessionToken).expect(401);
   await withAdminSession(request(app).post("/api/sync/emergency-cashier/access"))
     .send({ cashierIds: [], minutes: 0 }).expect(200);

@@ -7886,6 +7886,14 @@ function EmergencyCashier() {
     setMessage("");
     return true;
   };
+  const confirmReceipt = (saved, paymentMethod) => {
+    if (saved.transactionId) {
+      allocatedAlertIds.current.add(saved.transactionId);
+      setNewMpesa((current) => current.filter((row) => row.id !== saved.transactionId));
+      setLastAllocatedReceipt(saved.transactionId);
+    }
+    setReceipt({ ...saved, paymentMethod });
+  };
   const submit = async (event) => {
     event?.preventDefault();
     if (requestInFlight.current || (!pending && (!lines.length || lines.length !== Object.keys(cart).length || (payment === "invoice" && !customer.trim())))) return;
@@ -7903,12 +7911,7 @@ function EmergencyCashier() {
       sessionStorage.setItem(requestKey(account.id), JSON.stringify(body));
       const saved = await api("checkout", token, body);
       updateCapeCashierSession(requestKey(account.id) + ":draft", { service, payment });
-      if (saved.transactionId) {
-        allocatedAlertIds.current.add(saved.transactionId);
-        setNewMpesa((current) => current.filter((row) => row.id !== saved.transactionId));
-        setLastAllocatedReceipt(saved.transactionId);
-      }
-      setReceipt({ ...saved, paymentMethod: body.paymentMethod });
+      confirmReceipt(saved, body.paymentMethod);
       setCart({});
       setCustomer("");
       setMpesaReference("");
@@ -8063,7 +8066,8 @@ function EmergencyCashier() {
         }}>Stop checking</button>}
         {!pending && !catalog && <p>Refresh stock to reopen the sales screen.</p>}
       </form>
-      <CapeTownCashierSales token={token} latestReceipt={receipt?.number} businessDays={catalog?.businessDays} />
+      <CapeTownCashierSales token={token} latestReceipt={receipt} api={api}
+        onPaid={(saved) => confirmReceipt(saved, "mpesa_receipt")} businessDays={catalog?.businessDays} />
     </div>
     {receipt && <CapeTownSaleConfirmation key={receipt.number} receipt={receipt} />}
     {scanner && <CameraBarcodeScanner onClose={() => setScanner(false)} onScan={(barcode) => {
@@ -8155,7 +8159,78 @@ function CapeTownVoidRequest({ invoice, token, onRequested }) {
   </details>;
 }
 
-function CapeTownCashierSales({ token, latestReceipt, businessDays }) {
+function CapeTownInvoicePayment({ invoice, token, api, onPaid, onRefresh }) {
+  const [reference, setReference] = useState("");
+  const [preview, setPreview] = useState(null);
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  const retry = useRef(null);
+  const balance = invoice.outstandingCents;
+  useEffect(() => {
+    if (reference.length !== 4 || !balance) return;
+    let active = true;
+    api("receipt-preview", token, { reference, totalCents: balance })
+      .then((result) => { if (active) setPreview({ ...result, reference, balance }); })
+      .catch((error) => {
+        if (!active) return;
+        setMessage(error.message === "emergency_mpesa_used" ? "Used code"
+          : error.message === "emergency_mpesa_ambiguous" ? "More than one receipt matches. Ask a supervisor to verify the full code."
+          : "No matching M-Pesa receipt available. Check the code and try again.");
+      });
+    return () => { active = false; };
+  }, [reference, balance, token]);
+  const match = preview?.reference === reference && preview.balance === balance ? preview : null;
+  if (!balance || invoice.voidRequestPending) return null;
+  const submit = async (event) => {
+    event.preventDefault();
+    if (busy || (!match && !retry.current)) return;
+    const body = retry.current || { invoiceId: invoice.id, reference, expectedBalanceCents: balance,
+      approvedPaymentCents: match.paymentCents, requestId: crypto.randomUUID() };
+    retry.current = body;
+    setBusy(true);
+    setMessage("");
+    try {
+      const saved = await api("invoice-payment", token, body);
+      retry.current = null;
+      setReference("");
+      setPreview(null);
+      onPaid(saved);
+    } catch (error) {
+      if (error.status >= 400 && error.status < 500) {
+        retry.current = null;
+        setPreview(null);
+        setReference("");
+        onRefresh();
+      }
+      setMessage(error.message === "emergency_mpesa_used" ? "Used code"
+        : error.message === "emergency_invoice_balance_changed" ? "The invoice balance changed. Review it and enter the code again."
+        : retry.current ? "Could not confirm the payment. Retry to check the same payment."
+        : "Payment could not be applied. Check the invoice and receipt.");
+    } finally { setBusy(false); }
+  };
+  return <details>
+    <summary>Apply M-Pesa payment</summary>
+    <form onSubmit={submit}>
+      <label>Last 4 receipt characters
+        <input className="input" required maxLength={4} value={reference} disabled={busy || Boolean(retry.current)}
+          autoCapitalize="characters" onChange={(event) => {
+            setPreview(null);
+            setMessage("");
+            setReference(event.target.value.replace(/[^a-z0-9]/gi, "").toUpperCase());
+          }} />
+      </label>
+      {match && <p role="status">{fmt(match.paymentCents, "KES")} received · {fmt(balance - match.paymentCents, "KES")} remaining</p>}
+      {message && <p role="alert" className={message === "Used code" ? "cape-used-code" : undefined}>
+        {message === "Used code" && <X size={18} aria-hidden="true" />} {message}
+      </p>}
+      <button className="btn xs btn-ghost" disabled={busy || (!match && !retry.current)}>
+        {busy ? "Applying…" : retry.current ? "Retry payment" : "Confirm payment"}
+      </button>
+    </form>
+  </details>;
+}
+
+function CapeTownCashierSales({ token, latestReceipt, businessDays, api, onPaid }) {
   const [data, setData] = useState(null);
   const [view, setView] = useState("");
   const [businessDay, setBusinessDay] = useState("all");
@@ -8223,6 +8298,8 @@ function CapeTownCashierSales({ token, latestReceipt, businessDays }) {
           <div><strong>{invoice.number}</strong><small>{invoice.customerName} · {dt(invoice.ts)}</small></div>
           <div className="cape-mpesa-amount"><strong>{fmt(invoice.totalCents, "KES")}</strong>
             <small>{invoice.status}{invoice.outstandingCents > 0 ? " · " + fmt(invoice.outstandingCents, "KES") + " due" : ""}</small>
+            <CapeTownInvoicePayment invoice={invoice} token={token} api={api} onPaid={onPaid}
+              onRefresh={() => setRefresh((value) => value + 1)} />
             <CapeTownVoidRequest invoice={invoice} token={token} onRequested={(id) => {
               const markPending = (entry) => entry.id === id ? { ...entry, voidRequestPending: true } : entry;
               setData((current) => current && { ...current, invoices: current.invoices?.map(markPending), debts: current.debts?.map(markPending) });
