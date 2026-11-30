@@ -1777,9 +1777,9 @@ export default function App() {
           </div>
           <div
             className="branch-pill online"
-            title="Store terminal"
+            title={(branch?.name || terminal.branchId) + " · " + terminal.terminalName}
           >
-            <Building2 size={18} /><b>{branch?.name || terminal.branchId}</b><small>{terminal.terminalName}</small>
+            <Building2 size={19} aria-hidden="true" /><div className="terminal-identity"><b>{branch?.name || terminal.branchId}</b><small>{terminal.terminalName}</small></div>
           </div>
           <div className="cashier-id"><b>{account.name}</b><span>{account.role || account.kind || "Cashier"}</span></div>
         </div>
@@ -2107,7 +2107,7 @@ export default function App() {
           </div>
           {capeTownPaymentEnabled && <div className="cashier-sale-modes" aria-label="Checkout action">
             <button type="button" aria-pressed={!sellingWithMpesa} disabled={Boolean(pendingCheckout.current)} onClick={() => setSalePayment("save")}>Save</button>
-            <button type="button" aria-pressed={sellingWithMpesa} disabled={Boolean(pendingCheckout.current)} onClick={() => setSalePayment("sell")}>Sell via M-Pesa</button>
+            <button type="button" className="cashier-sell-mode" aria-pressed={sellingWithMpesa} disabled={Boolean(pendingCheckout.current)} onClick={() => setSalePayment("sell")}>Sell via M-Pesa</button>
           </div>}
           {sellingWithMpesa ? <div className="cashier-sale-code">
             <label htmlFor="cashier-sale-mpesa-code">M-Pesa code</label>
@@ -2129,7 +2129,7 @@ export default function App() {
           </>}
           <div className="subtotal"><span>Subtotal</span><b>{money(totalCents)}</b></div>
           <div className="total-row"><span>Total</span><strong>{money(totalCents)}</strong></div>
-          <button className="checkout" disabled={!canCompleteSale && !pendingCheckout.current} onClick={completeSale}><Check size={21} />{pendingCheckout.current ? "Retry checkout" : sellingWithMpesa ? "Confirm M-Pesa sale" : "Save invoice"} <span>F4</span></button>
+          <button className={"checkout" + (sellingWithMpesa ? " cashier-sell-confirm" : "")} disabled={!canCompleteSale && !pendingCheckout.current} onClick={completeSale}><Check size={21} />{pendingCheckout.current ? "Retry checkout" : sellingWithMpesa ? "Confirm M-Pesa sale" : "Save invoice"} <span>F4</span></button>
           <div className="cart-actions">
             <button disabled={Boolean(pendingCheckout.current) || !cartLines.length || creditLocked} onClick={() => { setCart({}); setCustomerName(""); setStatus("Sale held. Start a new invoice when ready."); }}>Hold</button>
             <button disabled={Boolean(pendingCheckout.current) || (!cartLines.length && !customerName)} onClick={() => { setCart({}); setCustomerName(""); setQuery(""); focusSearch(); }}>Clear</button>

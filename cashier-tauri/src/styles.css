@@ -10160,3 +10160,23 @@ body {
 
 .cashier-paid-link{cursor:pointer;font:inherit}
 .cashier-paid-link:focus-visible{outline:2px solid #21764c;outline-offset:2px}
+
+.workstation .topbar{height:auto;gap:16px}
+.workstation .topmeta{display:flex;align-items:center;justify-content:flex-end;gap:clamp(8px,1.4vw,22px);flex:0 1 auto}
+.workstation .topmeta .connectivity-pill{flex:none}
+.workstation .topmeta .connectivity-pill.online span{color:#21623f}
+.workstation .topmeta .branch-pill{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px;min-width:0;width:clamp(135px,20vw,320px);max-width:none;padding:6px 12px}
+.workstation .branch-pill > svg{flex:none}
+.workstation .terminal-identity{display:grid;gap:2px;min-width:0;text-align:left;line-height:1.2}
+.workstation .terminal-identity b,.workstation .terminal-identity small{display:block;max-width:none}
+.workstation .terminal-identity small{font-size:clamp(10px,1vw,13px)}
+.workstation .cashier-id{min-width:0;max-width:clamp(76px,14vw,200px)}
+@media(max-width:650px){
+  .workstation .topbar{gap:8px}
+  .workstation .topmeta{gap:6px}
+  .workstation .topmeta .branch-pill{width:clamp(96px,28vw,170px);gap:5px;padding-inline:6px}
+  .workstation .branch-pill > svg{width:14px}
+}
+.cashier-sale-modes .cashier-sell-mode{background:#dff4e8;color:#175235;border-color:#79b598}
+.cashier-sale-modes .cashier-sell-mode[aria-pressed=true],.workstation .checkout.cashier-sell-confirm{background:#197044;color:white;border-color:#197044}
+.cashier-sale-modes .cashier-sell-mode:hover:not(:disabled),.workstation .checkout.cashier-sell-confirm:hover:not(:disabled){background:#145b38;color:white;border-color:#145b38}
