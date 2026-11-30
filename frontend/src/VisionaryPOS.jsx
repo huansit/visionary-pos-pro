@@ -13918,6 +13918,7 @@ function StockTab({ data, update, branch, isAdmin, onNavigate, onSyncNow, onOpen
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState("all");
   const [report, setReport] = useState(null);
+  const committingCountRef = useRef(false);
   const [lossOpen, setLossOpen] = useState(false);
   const [lossCameraOpen, setLossCameraOpen] = useState(false);
   const [lossError, setLossError] = useState("");
@@ -14069,17 +14070,15 @@ function StockTab({ data, update, branch, isAdmin, onNavigate, onSyncNow, onOpen
     }),
   }));
   const commitSession = async (confirmed = false) => {
-    if (!session || session.status !== "open") return;
-    if (!progress.total) {
-      setScanMsg("This session has no active products to commit. Cancel it to start a new count.");
+    if (!session || session.status !== "open" || committingCountRef.current) return;
+    const countedRows = rows.filter((row) => row.countedQty !== null);
+    if (!countedRows.length) {
+      setScanMsg("Enter a quantity to finish this count, or save and pause to continue later.");
       return;
     }
-    if (progress.counted !== progress.total) {
-      setScanMsg("Count every product before committing. " + (progress.total - progress.counted) + " item(s) remain.");
-      return;
-    }
+    const skipped = progress.total - countedRows.length;
     if (!confirmed) {
-      const changes = rows.filter((row) => row.commitDelta !== 0).map((row) => ({
+      const changes = countedRows.filter((row) => row.commitDelta !== 0).map((row) => ({
         productId: row.productId,
         name: row.product.name,
         before: row.liveQty,
@@ -14088,14 +14087,15 @@ function StockTab({ data, update, branch, isAdmin, onNavigate, onSyncNow, onOpen
       }));
       setInventoryConfirmation({
         kind: "full_count",
-        title: "Commit " + session.code + "?",
-        detail: `${changes.length} catalog quantity change${changes.length === 1 ? "" : "s"} will be applied for ${bname}. Review the before and after quantities first.`,
+        title: "Finish " + session.code + "?",
+        detail: `${countedRows.length} of ${progress.total} products counted (${progress.percent}%). ${changes.length} stock adjustment(s) will be applied for ${bname}.`
+          + (skipped ? ` Stock for the ${skipped} uncounted product(s) will stay as it is.` : ""),
         changes,
       });
       return;
     }
     const ts = now();
-    const movements = rows.filter((row) => row.commitDelta !== 0).map((row) => ({
+    const movements = countedRows.filter((row) => row.commitDelta !== 0).map((row) => ({
       id: uid("mv"),
       productId: row.productId,
       branchId: bId,
@@ -14115,7 +14115,7 @@ function StockTab({ data, update, branch, isAdmin, onNavigate, onSyncNow, onOpen
       ts,
       synced: false,
     }));
-    const logs = rows.map((row) => ({
+    const logs = countedRows.map((row) => ({
       id: uid("cl"),
       productId: row.productId,
       productName: row.product.name,
@@ -14140,7 +14140,7 @@ function StockTab({ data, update, branch, isAdmin, onNavigate, onSyncNow, onOpen
       ts,
       synced: false,
     }));
-    const shortageValueCents = rows.filter((row) => row.varianceQty < 0)
+    const shortageValueCents = countedRows.filter((row) => row.varianceQty < 0)
       .reduce((sum, row) => sum + Math.abs(row.valueImpact || 0), 0);
     const committed = {
       ...session,
@@ -14150,10 +14150,12 @@ function StockTab({ data, update, branch, isAdmin, onNavigate, onSyncNow, onOpen
       summary: {
         counted: progress.counted,
         total: progress.total,
+        skipped,
+        percent: progress.percent,
         variances: varianceRows.length,
         salesDuringCount,
         adjustments: movements.length,
-        valueImpact: rows.reduce((s, row) => s + row.valueImpact, 0),
+        valueImpact: countedRows.reduce((s, row) => s + row.valueImpact, 0),
         shortageValueCents,
       },
       synced: true,
@@ -14171,6 +14173,7 @@ function StockTab({ data, update, branch, isAdmin, onNavigate, onSyncNow, onOpen
     const syncedMovements = movements.map((movement) => ({ ...movement, synced: true }));
     const syncedLogs = logs.map((entry) => ({ ...entry, synced: true }));
     let syncResult;
+    committingCountRef.current = true;
     try {
       syncResult = await publishSyncEvents([
         eventFromRecord("stockCountSessions", openingSession, data),
@@ -14181,6 +14184,8 @@ function StockTab({ data, update, branch, isAdmin, onNavigate, onSyncNow, onOpen
     } catch (error) {
       setScanMsg(inventorySaveError(error));
       return;
+    } finally {
+      committingCountRef.current = false;
     }
     update((d) => {
       return {
@@ -14196,7 +14201,7 @@ function StockTab({ data, update, branch, isAdmin, onNavigate, onSyncNow, onOpen
     // must never be replayed and make the count appear editable again.
     await removeQueuedSyncEvents((event) => event.type === "stockCountSession" && event.id === session.id);
     void onSyncNow?.({ forceFullPull: true, source: "stock-count-commit" })?.catch(console.warn);
-    setReport(buildStockCountReport(committed, rows, syncedMovements, data, bname));
+    setReport(buildStockCountReport(committed, countedRows, syncedMovements, data, bname));
     const debtCreated = (syncResult.automaticCashierDebtIds || []).length > 0;
     setScanMsg(committed.code + " committed. " + syncedMovements.length + " catalog adjustment(s) saved to the shared ledger." + (debtCreated ? " The server recorded the linked cashier debt; it can be reversed by correcting this count." : " No shortage debt was created."));
   };
@@ -14624,8 +14629,8 @@ function StockTab({ data, update, branch, isAdmin, onNavigate, onSyncNow, onOpen
               <div className="sub">Started on {stockCountSessionDevice(session)}</div>
             </div>
             <div className="expbtns">
-              {session.status === "open" ? <button className="btn xs btn-ghost" onClick={() => setSessionStatus("paused")}><RefreshCw /> Pause</button> : <button className="btn xs btn-primary" onClick={() => setSessionStatus("open")}><RefreshCw /> Resume</button>}
-              <button className="btn xs btn-primary" disabled={session.status !== "open" || progress.counted !== progress.total} onClick={commitSession}><Check /> Review &amp; commit</button>
+              {session.status === "open" ? <button className="btn xs btn-ghost" onClick={() => setSessionStatus("paused")}><RefreshCw /> Save &amp; pause</button> : <button className="btn xs btn-primary" onClick={() => setSessionStatus("open")}><RefreshCw /> Resume</button>}
+              <button className="btn xs btn-primary" disabled={session.status !== "open" || !progress.counted} onClick={() => commitSession()}><Check /> Review &amp; finish</button>
               <button className="btn xs btn-ghost" onClick={() => setSessionStatus("cancelled")}><X /> Cancel</button>
             </div>
           </div>
@@ -20394,7 +20399,7 @@ function DocumentsTab({ data, initialType = "suppliers", initialBranch = "all" }
     for (const session of sessions.values()) {
       const key = "session:" + session.id;
       if (session.status === "committed" && !groups.has(key)) {
-        groups.set(key, { entries: session.items || [], session });
+        groups.set(key, { entries: (session.items || []).filter((item) => item.countedQty != null && item.countedQty !== ""), session });
       }
     }
     docs = Array.from(groups, ([id, { entries, session }]) => {
@@ -20411,7 +20416,7 @@ function DocumentsTab({ data, initialType = "suppliers", initialBranch = "all" }
       return {
         id, countReport: rep,
         label: [rep.title, rep.code, rep.branchName].filter(Boolean).join(" · "),
-        meta: `${rep.lines.length} products counted · ${rep.discrepancies.length} discrepancies`,
+        meta: `${rep.lines.length} products counted${session?.summary?.skipped ? ` · ${session.summary.skipped} skipped (${session.summary.percent}% complete)` : ""} · ${rep.discrepancies.length} discrepancies`,
         date: dt(ts), ts, amountCents: Math.abs(rep.varianceCost),
       };
     }).filter(Boolean);
