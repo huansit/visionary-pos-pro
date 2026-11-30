@@ -559,6 +559,9 @@ async function terminalCatalog(req, res, auditTakeaway = false) {
           name: String(payload.name || payload.branchName || row.id || "").trim(),
           location: String(payload.location || "").trim(),
           enabled: branchPayloadIsEnabled(payload),
+          ...(Array.isArray(payload.fridgeProductIds) ? {
+            fridgeProductIds: payload.fridgeProductIds.filter((id) => typeof id === "string" && id),
+          } : {}),
         };
       })
       .filter((branch) => branch.id && branch.name && branch.enabled)

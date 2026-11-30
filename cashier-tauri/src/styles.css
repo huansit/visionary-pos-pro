@@ -9959,16 +9959,12 @@ body {
 .stock-count-input label { display: block; margin: 0 0 4px 2px; color: #94a3b8; font-size: 10px; font-weight: 900; letter-spacing: .06em; text-transform: uppercase; }
 .stock-count-locations { display: grid; grid-template-columns: minmax(0, 1fr); align-items: end; gap: 5px; }
 .stock-count-locations.has-fridge { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.stock-count-locations label { display: grid; gap: 3px; min-width: 0; font-size: 11px; font-weight: 700; }
+.stock-count-locations label { display: grid; gap: 4px; min-width: 0; font-size: 11px; font-weight: 700; text-align: center; }
 .stock-count-locations .count-shelves { color: #fde68a; --count-bg: #3b270e; --count-border: #b98537; }
 .stock-count-locations .count-fridge { color: #bae6fd; --count-bg: #142e4a; --count-border: #659bc8; }
-.stock-count-locations input { width: 100%; min-width: 0; padding: 5px 3px; text-align: center; color: inherit; background: var(--count-bg); border: 1px solid var(--count-border); border-radius: 6px; }
+.stock-count-locations input { width: 100%; min-width: 0; height: 36px; padding: 0 4px; text-align: center; font-size: 16px; font-weight: 700; color: inherit; background: var(--count-bg); border: 1px solid var(--count-border); border-radius: 8px; }
+.stock-count-locations input:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; box-shadow: none; }
 .stock-count-locations strong { grid-column: 1 / -1; font-size: 12px; }
-.stock-count-fridge-picker { margin: 8px 0; }
-.stock-count-fridge-picker summary { cursor: pointer; font-weight: 700; width: fit-content; }
-.stock-count-fridge-picker > input { margin-top: 8px; width: min(100%, 340px); }
-.stock-count-fridge-options { display: grid; gap: 6px; max-height: 160px; overflow: auto; margin-top: 8px; }
-.stock-count-fridge-options label { display: flex; gap: 8px; align-items: center; min-height: 28px; }
 .stock-count-input > div { display: grid; grid-template-columns: 34px minmax(0, 1fr) 34px; overflow: hidden; border: 1px solid rgba(148, 163, 184, .18); border-radius: 11px; background: rgba(2, 6, 23, .42); }
 .stock-count-input button { display: grid; place-items: center; border: 0; background: rgba(255, 255, 255, .06); color: #a5f3fc; }
 .stock-count-input button:hover { background: rgba(56, 189, 248, .18); color: #f8fafc; }

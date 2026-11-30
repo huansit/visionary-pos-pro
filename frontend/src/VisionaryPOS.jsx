@@ -3354,20 +3354,20 @@ function stockCountLocationTotal({ fridgeQty, shelvesQty }) {
   return fridgeQty === null && shelvesQty === null ? null : (fridgeQty ?? 0) + (shelvesQty ?? 0);
 }
 
-function FridgeProductPicker({ products, selected, setSelected, savedIds }) {
+function FridgeProductPicker({ products, selected, setSelected }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const term = query.trim().toLowerCase();
   const matches = !open ? [] : products.filter((product) => [product.name, product.sku, product.category]
     .some((value) => String(value || "").toLowerCase().includes(term)));
   return <details className="fridge-product-picker" onToggle={(event) => setOpen(event.currentTarget.open)}>
-    <summary>Add fridge products</summary>
+    <summary>Manage fridge products</summary>
     {open && <>
     <input className="input" aria-label="Search fridge products" placeholder="Search by name, SKU, or category"
       value={query} onChange={(event) => setQuery(event.target.value)} />
     <div className="fridge-product-options">
       {matches.map((product) => <label key={product.id}>
-        <input type="checkbox" checked={selected.has(product.id) || savedIds.has(product.id)} disabled={savedIds.has(product.id)}
+        <input type="checkbox" checked={selected.has(product.id)}
           onChange={(event) => {
             const checked = event.target.checked;
             setSelected((current) => {
@@ -3383,6 +3383,20 @@ function FridgeProductPicker({ products, selected, setSelected, savedIds }) {
     </div>
     </>}
   </details>;
+}
+
+function useBranchFridgeProducts(data, update, branchId) {
+  const ids = data.branches.find((branch) => branch.id === branchId)?.fridgeProductIds;
+  const selected = useMemo(() => new Set(Array.isArray(ids) ? ids : []), [ids]);
+  const setSelected = (change) => update((current) => ({
+    ...current,
+    branches: current.branches.map((branch) => {
+      if (branch.id !== branchId) return branch;
+      const existing = Array.isArray(branch.fridgeProductIds) ? branch.fridgeProductIds : [];
+      return { ...branch, fridgeProductIds: [...change(new Set(existing))], synced: false, updatedAt: now() };
+    }),
+  }));
+  return [selected, setSelected];
 }
 
 function PhysicalCountInput({ item, fridgeSelected, disabled, productName, inputRef, onSave, onNext }) {
@@ -6008,19 +6022,20 @@ body{overscroll-behavior:none}
 .stock-count-table{margin-top:12px;border:1px solid var(--border-soft);border-radius:14px;touch-action:pan-x pan-y}
 .stock-count-table .tbl{width:100%;min-width:660px;table-layout:fixed}
 .stock-count-table th:first-child{width:32%}
-.stock-count-table th:nth-child(4){width:120px}
+.stock-count-table th:nth-child(4){width:178px}
 .stock-count-table td:first-child{overflow-wrap:anywhere}
 .stock-count-table input{scroll-margin-block:12px}
 .physical-count-next{display:none}
 .physical-count-entry.physical-count-split{display:flex;align-items:end;gap:8px;flex-wrap:wrap}
 .physical-count-fields{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;width:min(100%,76px)}
-.physical-count-fields.has-fridge{grid-template-columns:repeat(2,minmax(0,1fr));width:min(100%,158px)}
-.physical-count-location{display:grid;gap:4px;min-width:0;font-size:12px;font-weight:700}
-.physical-count-location .input{width:100%;min-width:0;padding-inline:6px;font-family:var(--font-mono);color:inherit;background:var(--count-bg);border-color:var(--count-border)}
+.physical-count-fields.has-fridge{grid-template-columns:repeat(2,minmax(0,1fr));width:min(100%,164px)}
+.physical-count-location{display:grid;gap:4px;min-width:0;font-size:12px;font-weight:700;text-align:center}
+.physical-count-location .input{width:100%;min-width:0;height:38px;padding:0 5px;border-radius:8px;text-align:center;font-family:var(--font-mono);font-size:16px;color:inherit;background:var(--count-bg);border-color:var(--count-border)}
+.physical-count-location .input:focus-visible{outline:2px solid currentColor;outline-offset:-2px;box-shadow:none}
 .physical-count-location.count-shelves{color:#78350f;--count-bg:#fffbeb;--count-border:#d6a659}
 .physical-count-location.count-fridge{color:#164e80;--count-bg:#eff8ff;--count-border:#7cb4e2}
-.physical-count-location > span{width:fit-content;background:var(--count-bg);padding-inline:4px;border-radius:3px}
-.physical-count-total{white-space:nowrap;align-self:center}
+.physical-count-location > span{background:var(--count-bg);padding:2px 4px;border-radius:5px}
+.physical-count-total{white-space:nowrap;align-self:center;font-size:12px}
 .fridge-product-picker{margin:8px 0 12px}
 .fridge-product-picker summary{cursor:pointer;font-weight:600;width:fit-content}
 .fridge-product-picker > .input{margin-top:8px;width:min(100%,340px)}
@@ -10116,7 +10131,7 @@ function AdminWorkspace({ data, update, branch, user, role, rights, sessionToken
       case "glovo": return <GlovoOrdersTab data={data} update={update} />;
       case "pricing": return <PricingTab data={data} update={update} branch={branch} isAdmin={isAdmin} />;
       case "products": return <ProductsTab data={data} update={update} branch={branch} isAdmin={isAdmin} onNavigate={activateWorkspace} />;
-      case "stock": return <StockTab data={data} update={update} branch={branch} onNavigate={activateWorkspace} onSyncNow={onSyncNow} onOpenStockFiles={canAccess("documents") ? openStockFiles : null} />;
+      case "stock": return <StockTab data={data} update={update} branch={branch} isAdmin={isAdmin} onNavigate={activateWorkspace} onSyncNow={onSyncNow} onOpenStockFiles={canAccess("documents") ? openStockFiles : null} />;
       case "purchases": return <PurchasesTab data={data} update={update} branch={branch} isAdmin={isAdmin} actor={user} onNavigate={activateWorkspace} onSyncNow={onSyncNow} />;
       case "borrowing": return <BorrowingTab data={data} update={update} approver={user} approverRole={role} />;
       case "externalLoans": return <ExternalStockLoansTab data={data} update={update} branch={branch} actor={user} />;
@@ -13894,7 +13909,7 @@ function StockFilesSelect({ onOpen, branchId }) {
   </select>;
 }
 
-function StockTab({ data, update, branch, onNavigate, onSyncNow, onOpenStockFiles }) {
+function StockTab({ data, update, branch, isAdmin, onNavigate, onSyncNow, onOpenStockFiles }) {
   const cur = data.settings.currency;
   const pageSize = useCompactStockCount() ? 16 : STOCK_COUNT_PAGE_SIZE;
   const countInputRefs = useRef(new Map());
@@ -13925,8 +13940,7 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow, onOpenStockFile
   const CORRECTION_REASONS = ["Incorrect quantity entered", "Wrong purchase quantity", "Duplicate stock entry", "Wrong opening stock", "Wrong stock count", "Other"];
   const bname = data.branches.find((b) => b.id === bId)?.name || "branch";
   const session = useMemo(() => activeStockCountSession(data, bId), [data.stockCountSessions, bId]);
-  const [fullFridgeProducts, setFullFridgeProducts] = useState(() => new Set());
-  useEffect(() => setFullFridgeProducts(new Set()), [bId, session?.id]);
+  const [fullFridgeProducts, setFullFridgeProducts] = useBranchFridgeProducts(data, update, bId);
   const quickDraft = useMemo(() => activeQuickInventoryDraft(data.stockCountSessions, bId), [data.stockCountSessions, bId]);
   const operator = stockCountOperator(data);
   const liveStock = useCountStockLookup(data, bId);
@@ -14544,7 +14558,7 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow, onOpenStockFile
   };
 
   if (inventoryMode === "quick") {
-    return <QuickInventoryTab data={data} update={update} branch={branch} initialBranchId={bId} onSyncNow={onSyncNow} onOpenStockFiles={onOpenStockFiles} onBack={(nextBranchId) => { setBId(nextBranchId || bId); setInventoryMode("full"); }} />;
+    return <QuickInventoryTab data={data} update={update} branch={branch} isAdmin={isAdmin} initialBranchId={bId} onSyncNow={onSyncNow} onOpenStockFiles={onOpenStockFiles} onBack={(nextBranchId) => { setBId(nextBranchId || bId); setInventoryMode("full"); }} />;
   }
 
   return (
@@ -14597,6 +14611,8 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow, onOpenStockFile
             <div><div className="title" style={{ fontSize: 20 }}>No active stock count</div><div className="sub">Starting a count locks {bname} to one resumable session. Expected quantities are frozen at start.</div></div>
             <button className="btn btn-primary" onClick={startSession}><ClipboardCheck /> Start stock count</button>
           </div>
+          {isAdmin && <FridgeProductPicker products={uniqueProducts.filter(productIsEnabled)}
+            selected={fullFridgeProducts} setSelected={setFullFridgeProducts} />}
           <div className="notice">Sales can continue during a count. On commit, VisionPOS reconciles counted stock against sales made after the snapshot.</div>
         </div>
       ) : (
@@ -14627,9 +14643,8 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow, onOpenStockFile
             {[["all", "All"], ["uncounted", "Uncounted"], ["counted", "Counted"], ["variance", "Variances"]].map(([k, l]) => <button key={k} className={"seg" + (filter === k ? " on" : "")} onClick={() => { setFilter(k); setCountPage(0); }}>{l}</button>)}
             <span className="cfilthint">{visibleRows.length} matching · Enter saves and advances</span>
           </div>
-          {session.status === "open" && <FridgeProductPicker products={rows.map((row) => row.product)}
-            selected={fullFridgeProducts} setSelected={setFullFridgeProducts}
-            savedIds={new Set(rows.filter((row) => row.fridgeQty != null).map((row) => row.productId))} />}
+          {isAdmin && session.status === "open" && <FridgeProductPicker products={rows.map((row) => row.product)}
+            selected={fullFridgeProducts} setSelected={setFullFridgeProducts} />}
           <div className="tablewrap stock-count-table mobile-count-list">
             <table className="tbl"><thead><tr><th>Product</th><th>Expected</th><th>With shops</th><th>Counted</th><th>Variance</th><th>Value</th><th>Final</th></tr></thead>
               <tbody>{pageRows.map((row) => (
@@ -14824,7 +14839,7 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow, onOpenStockFile
   );
 }
 
-function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, onBack, onOpenStockFiles }) {
+function QuickInventoryTab({ data, update, branch, isAdmin, initialBranchId, onSyncNow, onBack, onOpenStockFiles }) {
   const cur = data.settings.currency;
   const operator = stockCountOperator(data);
   const countInputRefs = useRef(new Map());
@@ -14842,8 +14857,7 @@ function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, o
   const bname = data.branches.find((b) => b.id === bId)?.name || "branch";
   const lockedSession = activeStockCountSession(data, bId);
   const draft = activeQuickInventoryDraft(data.stockCountSessions, bId);
-  const [quickFridgeProducts, setQuickFridgeProducts] = useState(() => new Set());
-  useEffect(() => setQuickFridgeProducts(new Set()), [bId]);
+  const [quickFridgeProducts, setQuickFridgeProducts] = useBranchFridgeProducts(data, update, bId);
   const counts = quickInventoryDraftCounts(draft);
   const draftItemsByProduct = new Map((draft?.items || []).map((item) => [item.productId, item]));
   const externalLoanQtyByProduct = useMemo(
@@ -15169,9 +15183,8 @@ function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, o
           <button className="btn sm btn-primary" disabled={!!lockedSession || !selectedRows.length} onClick={applyCounts}><Check /> Apply selected counts</button>
         </div>
         {externalLoanUnits > 0 && <div className="notice" style={{ margin: "0 18px 12px" }}><ArrowLeftRight /> Products with outside shops are shown separately below and are not counted as cashier shortages.</div>}
-        {!lockedSession && <FridgeProductPicker products={products} selected={quickFridgeProducts}
-          setSelected={setQuickFridgeProducts} savedIds={new Set((draft?.items || [])
-            .filter((item) => item.fridgeQty != null).map((item) => item.productId))} />}
+        {isAdmin && !lockedSession && <FridgeProductPicker products={products} selected={quickFridgeProducts}
+          setSelected={setQuickFridgeProducts} />}
         <div className="tablewrap mobile-count-list quick-count-list">
           <table className="table">
             <thead><tr><th>Product</th><th>Current</th><th>With shops</th><th style={{ width: 170 }}>Physical count</th><th>Difference</th><th style={{ width: 70 }}></th></tr></thead>

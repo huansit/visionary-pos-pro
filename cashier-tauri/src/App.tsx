@@ -2194,6 +2194,7 @@ export default function App() {
             account={account}
             sessionToken={sessionToken}
             branchName={branch?.name || terminal.branchId}
+            fridgeProductIds={branch?.fridgeProductIds}
             products={products}
             onClose={() => { setStockCountOpen(false); focusSearch(); }}
             onApply={async (rows) => {
@@ -2357,7 +2358,8 @@ function ManagementTerminalWorkspace({
   const [selectedBranchId, setSelectedBranchId] = useState(terminal.branchId);
   const [branchLoading, setBranchLoading] = useState(false);
   const managementCatalogLoaded = useRef(false);
-  const selectedBranchName = branches.find((entry) => entry.id === selectedBranchId)?.name || (selectedBranchId === terminal.branchId ? branchName : selectedBranchId);
+  const selectedBranch = branches.find((entry) => entry.id === selectedBranchId);
+  const selectedBranchName = selectedBranch?.name || (selectedBranchId === terminal.branchId ? branchName : selectedBranchId);
   const cashierNames = useMemo(() => [...new Set(invoices.filter((invoice) => invoice.branchId === selectedBranchId).map((invoice) => invoice.cashierName || "Unknown cashier"))].sort(), [invoices, selectedBranchId]);
 
   useEffect(() => {
@@ -2458,7 +2460,7 @@ function ManagementTerminalWorkspace({
         <CashierMpesaView branchId={selectedBranchId} branchName={selectedBranchName} sessionToken={sessionToken} businessDays={businessDays} dayClosedAt={dayClosedAt} onTransactionsViewed={() => {}} onClose={() => setActiveView("invoices")} />
       </section>}
       {activeView === "stock-count" && <section className="management-tool-panel management-stock-count-panel">
-        <SupervisorStockCountView terminal={terminal} account={account} sessionToken={sessionToken} branchName={selectedBranchName} products={products} onClose={() => setActiveView("invoices")} onApply={(rows, startedAt) => onApplyStockCount(selectedBranchId, rows, startedAt)} />
+        <SupervisorStockCountView terminal={terminal} account={account} sessionToken={sessionToken} branchName={selectedBranchName} fridgeProductIds={selectedBranch?.fridgeProductIds} products={products} onClose={() => setActiveView("invoices")} onApply={(rows, startedAt) => onApplyStockCount(selectedBranchId, rows, startedAt)} />
       </section>}
       {activeView === "transfers" && <section className="management-tool-panel management-transfer-panel">
         <StockTransferRequestView branchName={selectedBranchName} sourceBranchId={selectedBranchId} branches={branches} products={products} requests={[]} onClose={() => setActiveView("invoices")} onSave={async (request) => {
@@ -2939,6 +2941,7 @@ function SupervisorStockCountView({
   account,
   sessionToken,
   branchName,
+  fridgeProductIds,
   products,
   onClose,
   onApply
@@ -2947,6 +2950,7 @@ function SupervisorStockCountView({
   account: Account;
   sessionToken: string;
   branchName: string;
+  fridgeProductIds?: string[];
   products: Product[];
   onClose: () => void;
   onApply: (rows: Array<{ productId: string; productName: string; previousQty: number; countedQty: number; fridgeQty: number | null; shelvesQty: number | null }>, startedAt: number) => Promise<void>;
@@ -2958,16 +2962,12 @@ function SupervisorStockCountView({
   const [focusProductId, setFocusProductId] = useState<string | null>(null);
   const countInputs = useRef(new Map<string, HTMLInputElement>());
   const [counts, setCounts] = useState<Record<string, { fridge: string; shelves: string }>>({});
-  const [fridgeProducts, setFridgeProducts] = useState<Set<string>>(() => new Set());
-  const [fridgePickerOpen, setFridgePickerOpen] = useState(false);
-  const [fridgeQuery, setFridgeQuery] = useState("");
+  const fridgeProducts = useMemo(() => new Set(fridgeProductIds), [fridgeProductIds]);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [sessionStartedAt] = useState(() => Date.now());
   const activeProducts = useMemo(() => products.filter((product) =>
     !["disabled", "inactive", "deleted"].includes(String(product.status || "active").trim().toLowerCase())), [products]);
-  const fridgeMatches = fridgePickerOpen ? activeProducts.filter((product) => [product.name, product.sku, product.category]
-    .some((value) => normalize(String(value || "")).includes(normalize(fridgeQuery)))) : [];
   const filteredProducts = useMemo(() => {
     const term = normalize(query);
     return activeProducts.filter((product) => !term || [product.name, product.sku, product.barcode, ...(product.barcodes || [])]
@@ -3074,32 +3074,6 @@ function SupervisorStockCountView({
       <small>Press Enter for the next product. Confirm the count with PIN or fingerprint.</small>
     </div>
     <div className="stock-count-search"><Search size={18} /><input value={query} onChange={(event) => { setQuery(event.target.value); setPage(0); }} placeholder="Search product, SKU, or barcode" autoFocus /></div>
-    <details className="stock-count-fridge-picker" onToggle={(event) => setFridgePickerOpen(event.currentTarget.open)}>
-      <summary>Add fridge products</summary>
-      {fridgePickerOpen && <>
-        <input value={fridgeQuery} onChange={(event) => setFridgeQuery(event.target.value)}
-          aria-label="Search fridge products" placeholder="Search by name, SKU, or category" />
-        <div className="stock-count-fridge-options">
-          {fridgeMatches.map((product) => {
-            const saved = Boolean(counts[product.id]?.fridge);
-            return <label key={product.id}>
-              <input type="checkbox" checked={fridgeProducts.has(product.id) || saved} disabled={saved}
-                onChange={(event) => {
-                  const checked = event.target.checked;
-                  setFridgeProducts((current) => {
-                    const next = new Set(current);
-                    if (checked) next.add(product.id);
-                    else next.delete(product.id);
-                    return next;
-                  });
-                }} />
-              {product.name}
-            </label>;
-          })}
-          {!fridgeMatches.length && <span>No matching products.</span>}
-        </div>
-      </>}
-    </details>
     <div className="stock-count-page-controls">
       <label><input type="checkbox" checked={reviewedOnly} onChange={(event) => { setReviewedOnly(event.target.checked); setPage(0); }} /> Counted only</label>
       <div aria-label="Stock count pages">

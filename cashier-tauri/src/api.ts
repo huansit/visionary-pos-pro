@@ -1240,7 +1240,7 @@ export async function pullCatalog(
         if (!id || !name) return;
         branchRecords.set(id, {
           id,
-          payload: { name, location: String(branch?.location || "") },
+          payload: { name, location: String(branch?.location || ""), fridgeProductIds: branch.fridgeProductIds },
           serverTs: Number.MAX_SAFE_INTEGER,
         });
       });
@@ -1548,7 +1548,8 @@ export async function pullCatalog(
 
   const branches = Array.from(branchRecords.values()).map((item) => {
     const payload = item.payload || {};
-    return { id: item.id, name: payload.name || payload.branchName || item.id, location: payload.location || "" };
+    return { id: item.id, name: payload.name || payload.branchName || item.id, location: payload.location || "",
+      fridgeProductIds: Array.isArray(payload.fridgeProductIds) ? payload.fridgeProductIds : undefined };
   });
 
   const expenseCategories = Array.from(expenseCategoryRecords.values())

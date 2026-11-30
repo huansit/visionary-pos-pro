@@ -22,6 +22,7 @@ export type Branch = {
   id: string;
   name: string;
   location?: string;
+  fridgeProductIds?: string[];
 };
 
 export type BusinessDayPeriod = {
