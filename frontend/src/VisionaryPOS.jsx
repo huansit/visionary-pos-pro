@@ -6150,7 +6150,12 @@ body{overscroll-behavior:none}
 .cape-invoice-action-row img{width:48px;height:26px;flex:none;object-fit:contain}
 .cape-invoice-action-row label{display:flex;align-items:center;gap:5px;min-width:0;flex:1;font-size:12px;font-weight:650}
 .cape-invoice-action-row .input{flex:1;width:0;min-width:0;min-height:44px;height:44px;padding:4px 6px;box-sizing:border-box;font-size:16px}
-.cape-invoice-action-row .btn{flex:none;min-height:44px;height:44px;padding:4px 8px;font-size:12px}
+.vpos .cape-invoice-action-row > .btn{flex:0 0 auto;width:auto;min-width:0;min-height:44px;height:44px;padding:4px 8px;font-size:12px}
+.cape-invoice-pay .cape-invoice-action-row{display:grid;grid-template-columns:auto minmax(0,1fr) auto}
+.cape-invoice-pay .cape-invoice-action-row label{display:grid;grid-template-columns:auto minmax(0,1fr)}
+.vpos .cape-invoice-pay .cape-invoice-action-row .input{width:100%;max-width:190px;background:var(--surface);text-transform:uppercase;letter-spacing:.12em}
+.vpos .cape-invoice-action-row > .cape-invoice-void{background:#a92532;color:white;border-color:#a92532}
+.vpos .cape-invoice-action-row > .cape-invoice-void:hover:not(:disabled){background:#8c1d28;border-color:#8c1d28}
 .cape-invoice-actions form p{margin:0;font-size:13px}
 .cape-invoice-filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));gap:6px}
 .cape-invoice-filters .select{min-width:0;width:100%;font-size:16px}
@@ -8172,7 +8177,7 @@ function CapeTownVoidRequest({ invoice, token, onRequested }) {
   };
   return <form onSubmit={submit} aria-label="Request invoice void">
     <div className="cape-invoice-action-row">
-      <button className="btn xs btn-ghost" aria-label="Send void request for approval"
+      <button className="btn xs cape-invoice-void" aria-label="Send void request for approval"
         disabled={busy || reason.trim().length < 3}>{busy ? "Sending…" : "Void"}</button>
       <label>Reason<input className="input" value={reason} required minLength={3} maxLength={240}
         onChange={(event) => setReason(event.target.value)} /></label>
@@ -8234,7 +8239,7 @@ function CapeTownInvoicePayment({ invoice, token, api, onPaid, onRefresh }) {
     <div className="cape-invoice-action-row">
       <img src={mpesaLogo} alt="M-Pesa" />
       <label>Code
-        <input className="input" aria-label="Last four M-Pesa receipt characters" required maxLength={4}
+        <input className="input" aria-label="Last four M-Pesa receipt characters" placeholder="4 characters" required maxLength={4}
           value={reference} disabled={busy || Boolean(retry.current)} autoCapitalize="characters"
           onChange={(event) => {
             setPreview(null);
