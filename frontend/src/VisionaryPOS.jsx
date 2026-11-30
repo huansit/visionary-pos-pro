@@ -116,6 +116,10 @@ const DEVICE_TOKEN_KEY = "visionary:sync:deviceToken";
 const BARCODE_CACHE_KEY = "visionary:pos:barcode-cache:v1";
 const BARCODE_LOG_KEY = "visionary:pos:barcode-log:v1";
 const MAINTENANCE_META_KEY = "visionary:maintenance:meta:v1";
+const DAILY_MAINTENANCE_KEY = "visionary:maintenance:daily:v1";
+const NAIROBI_MAINTENANCE_CLOCK = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Africa/Nairobi", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", hourCycle: "h23",
+});
 const MAINTENANCE_LOG_KEY = "visionary:maintenance:audit:v1";
 const ADMIN_BRANCH_KEY = "visionary:ui:admin-branch:v1";
 const DEVICE_THEME_KEY = "visionary:ui:theme:v1";
@@ -885,8 +889,8 @@ async function runMaintenanceService({ data, mode = "light", runSync } = {}) {
   };
   try {
     const keys = storageKeys();
-    const clearRequested = mode === "clear-cache" || mode === "super-scan";
-    if (clearRequested && typeof window !== "undefined" && window.caches) {
+    const clearRequested = mode === "clear-cache" || mode === "super-scan" || mode === "daily-scan";
+    if (clearRequested && mode !== "daily-scan" && typeof window !== "undefined" && window.caches) {
       const names = await window.caches.keys();
       for (const name of names.filter((key) => /^visionpos-install-shell-v\d+$/.test(key))) {
         if (await window.caches.delete(name)) removed.push({ key: name, reason: "install asset cache" });
@@ -7820,6 +7824,66 @@ export default function VisionPOS() {
     }
   };
   const repairSessionToken = session?.sessionToken;
+  useEffect(() => {
+    if (!repairSessionToken) return;
+    let stopped = false;
+    let checking = false;
+    let retryAfter = 0;
+    let completedDay = "";
+    const check = async () => {
+      if (stopped || checking || document.hidden || !navigator.onLine || !dataRef.current
+        || syncInFlightRef.current || maintenanceTaskRef.current || Date.now() < retryAfter) return;
+      const parts = Object.fromEntries(NAIROBI_MAINTENANCE_CLOCK.formatToParts(new Date())
+        .filter(({ type }) => type !== "literal").map(({ type, value }) => [type, value]));
+      if (Number(parts.hour) < 9) return;
+      const day = `${parts.year}-${parts.month}-${parts.day}`;
+      if (day === completedDay) return;
+      checking = true;
+      const maintain = async () => {
+        if (stopped || document.hidden || !navigator.onLine || syncInFlightRef.current || maintenanceTaskRef.current) return;
+        const record = await loadJson(DAILY_MAINTENANCE_KEY, {});
+        if (stopped) return;
+        if (record?.completedDay === day) {
+          completedDay = day;
+          return;
+        }
+        retryAfter = Date.now() + 5 * 60_000;
+        if (record?.cleanedDay !== day) {
+          const cleanup = await runMaintenance("daily-scan");
+          if (cleanup.lastError) return;
+          if (!await saveJson(DAILY_MAINTENANCE_KEY, { ...record, cleanedDay: day })) throw new Error("Could not save daily cache cleanup status.");
+        }
+        if (stopped) return;
+        if (await syncAllCloudSessions()) {
+          if (!await saveJson(DAILY_MAINTENANCE_KEY, { cleanedDay: day, completedDay: day })) throw new Error("Could not save daily scan status.");
+          completedDay = day;
+          await appendMaintenanceAudit("daily_scan_completed", { day });
+        } else {
+          await appendMaintenanceAudit("daily_scan_pending", { day, error: "Cloud sync did not complete." });
+        }
+        if (!stopped) await refreshMaintenance();
+      };
+      try {
+        if (navigator.locks) await navigator.locks.request(DAILY_MAINTENANCE_KEY, { ifAvailable: true }, (lock) => lock ? maintain() : undefined);
+        else await maintain();
+      } catch (error) {
+        retryAfter = Date.now() + 5 * 60_000;
+        await appendMaintenanceAudit("daily_scan_failed", { day, error: error.message });
+      } finally {
+        checking = false;
+      }
+    };
+    const timer = window.setInterval(check, 30_000);
+    window.addEventListener("online", check);
+    document.addEventListener("visibilitychange", check);
+    void check();
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+      window.removeEventListener("online", check);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [repairSessionToken]); // eslint-disable-line
   useEffect(() => {
     if (!repairSessionToken) return;
     let stopped = false;
