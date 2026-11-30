@@ -4079,15 +4079,22 @@ test("emergency browser checkout requires active access and saves a sale once", 
     id: "emergency-mpesa-stock-test", type: "stockMovement", branchId, payload: { productId, branchId, qty: 4 },
   }] }).expect(200);
   const mpesaSale = { ...body, requestId: "50146401-10c0-488a-8481-df99c411743a",
-    paymentMethod: "mpesa_receipt", reference: "TESTCAPE128" };
+    paymentMethod: "mpesa_receipt", reference: "E128" };
   await call("post", "checkout").send(mpesaSale).expect(409)
     .expect(({ body }) => assert.equal(body.error, "emergency_mpesa_pending"));
   await pool.query(
     `INSERT INTO kopokopo_transactions
       (id, webhook_event_id, reference, reference_last4, amount_cents, currency, status, branch_id)
      VALUES ($1, $2, $3, 'E128', 2000, 'KES', 'Received', $4)`,
-    ["cape-payment-test", "cape-webhook-test", mpesaSale.reference, branchId]
+    ["cape-payment-test", "cape-webhook-test", "TESTCAPE128", branchId]
   );
+  await pool.query(
+    `INSERT INTO kopokopo_transactions (id, webhook_event_id, reference, reference_last4, amount_cents, currency, status, branch_id)
+     VALUES ('cape-duplicate-suffix', 'cape-duplicate-event', 'ANOTHERE128', 'E128', 2000, 'KES', 'Received', $1)`, [branchId]
+  );
+  await call("post", "checkout").send(mpesaSale).expect(409)
+    .expect(({ body }) => assert.equal(body.error, "emergency_mpesa_ambiguous"));
+  await pool.query("DELETE FROM kopokopo_transactions WHERE id = 'cape-duplicate-suffix'");
   const { body: mpesaReceipt } = await call("post", "checkout").send(mpesaSale).expect(200);
   assert.equal(mpesaReceipt.paidCents, 2000);
   await call("post", "checkout").send(mpesaSale).expect(200).expect(mpesaReceipt);
@@ -4109,10 +4116,26 @@ test("emergency browser checkout requires active access and saves a sale once", 
     [promptKey, branchId, new Date(Date.now() + 60_000), cashierId]
   );
   await call("post", "checkout").send(promptSale).expect(200).expect(({ body }) => assert.equal(body.paidCents, 2000));
+  await withAdminSession(request(app).post("/api/sync/push")).send({ events: [
+    { id: "cape-sales-debt", type: "invoice", branchId, payload: {
+      cashierId, totalCents: 3000, paidCents: 500, status: "debt", ts: Date.now() - 2 * 864e5,
+    } },
+    { id: "cape-sales-other-cashier", type: "invoice", branchId, payload: {
+      cashierId: "another-cashier", totalCents: 9000, ts: Date.now(),
+    } },
+  ] }).expect(200).expect(({ body }) => assert.equal(body.accepted.length, 2));
+  await call("get", "sales").expect(200).expect(({ body }) => {
+    assert.equal(body.totals.salesCents, 6000);
+    assert.equal(body.totals.paidCents, 6000);
+    assert.equal(body.totals.debtCents, 2500);
+    assert.equal(body.debts[0].id, "cape-sales-debt");
+    assert.ok(!body.invoices.some((invoice) => invoice.id === "cape-sales-other-cashier"));
+  });
   await request(app).get("/api/sync/pull").set("X-Session-Token", login.sessionToken).expect(401);
   await withAdminSession(request(app).post("/api/sync/emergency-cashier/access"))
     .send({ cashierIds: [], minutes: 0 }).expect(200);
   await mpesa("b_cpt").expect(403);
+  await call("get", "sales").expect(403);
   await call("get", "catalog").expect(403);
   await call("post", "checkout").send(body).expect(200).expect(receipt);
   await withAdminSession(request(app).post("/api/sync/emergency-cashier/access"))

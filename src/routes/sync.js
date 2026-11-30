@@ -573,6 +573,81 @@ export function requireCapeTownCashierAccess(req, res, next) {
   });
 }
 
+router.get("/emergency-cashier/sales", requireCapeTownCashierAccess, async (req, res, next) => {
+  try {
+    const cashierExpression = isMySql ? "JSON_UNQUOTE(JSON_EXTRACT(payload, '$.cashierId'))" : "payload->>'cashierId'";
+    const { rows } = await q(
+      `SELECT id, client_ts, server_ts, payload FROM events
+        WHERE type = 'invoice' AND branch_id = 'b_cpt' AND ${cashierExpression} = $1
+        ORDER BY server_ts DESC, id DESC`, [req.account.id]
+    );
+    const byInvoice = new Map(rows.map(({ id }) => [id, []]));
+    const related = rows.length ? (await q(
+      `SELECT id, type, payload FROM events WHERE branch_id = 'b_cpt'
+        AND type IN ('payment', 'paymentRelease', 'invoiceSettlement', 'invoiceWriteOff',
+          'invoiceVoidRequest', 'invoiceVoidDecision', 'invoiceLineVoidRequest', 'invoiceLineVoidDecision')
+        ORDER BY server_ts, id`
+    )).rows.map((row) => ({ ...row, payload: recordPayload(row.payload) })) : [];
+    for (const event of related) {
+      byInvoice.get(event.payload.invoiceId || event.payload.orderId)?.push(event);
+    }
+    const paymentLedger = { byInvoice, releasedPaymentIds: releasedInvoicePaymentIds(related) };
+    const { rows: closes } = await q(`SELECT client_ts, server_ts, payload FROM events
+      WHERE branch_id = 'b_cpt' AND type IN ('endOfDay', 'day_closed', 'end_of_day', 'endofday')`);
+    const { rows: settings } = await q("SELECT payload FROM records WHERE type IN ('setting', 'settings') AND deleted = false");
+    const lastClose = Math.max(0, ...closes.map((row) => {
+      const close = recordPayload(row.payload);
+      return Number(close.periodEndedAt || close.closedAt || close.ts || row.client_ts || row.server_ts) || 0;
+    }), ...settings.map((row) => Number(recordPayload(row.payload).lastEndDayByBranch?.b_cpt) || 0));
+    const totals = { count: 0, salesCents: 0, paidCents: 0, outstandingCents: 0, dineInCents: 0, takeawayCents: 0, debtCents: 0, debtCount: 0 };
+    const today = businessDateValue(Date.now());
+    const invoices = [];
+    const debts = [];
+    for (const row of rows) {
+      const invoice = recordPayload(row.payload);
+      if (invoice.archived) continue;
+      const ledger = byInvoice.get(row.id);
+      const voidState = await invoiceVoidState(null, row.id, ledger);
+      const voided = Boolean(voidState.approved) || ["void", "voided", "cancelled", "canceled"].includes(String(invoice.status).toLowerCase());
+      const [adjusted] = applyApprovedInvoiceLineVoids({
+        invoiceLineVoidRequests: ledger.filter(({ type }) => type === "invoiceLineVoidRequest").map((event) => ({ ...event.payload, id: event.id })),
+        invoiceLineVoidDecisions: ledger.filter(({ type }) => type === "invoiceLineVoidDecision").map((event) => event.payload),
+      }, [{ ...invoice, id: row.id, totalCents: centsFromPayload(invoice, ["totalCents"], ["total"], 0) }]);
+      const totalCents = adjusted.totalCents;
+      const settlements = ledger.filter(({ type }) => type === "invoiceSettlement");
+      const lastSettlement = settlements.at(-1)?.payload;
+      const payments = await invoicePaymentTotal(null, row.id, paymentLedger);
+      const recordedPaid = centsFromPayload(lastSettlement || invoice, ["paidCents"], ["paid"], 0);
+      const paidCents = Math.min(totalCents, Math.max(recordedPaid, payments));
+      const writtenOff = ledger.some(({ type }) => type === "invoiceWriteOff");
+      const outstandingCents = voided || writtenOff ? 0 : totalCents - paidCents;
+      const ts = Number(invoice.ts || row.client_ts || row.server_ts);
+      const isDebt = outstandingCents > 0 && (invoice.carriedOver === true || Boolean(invoice.closedDayId)
+        || Number(invoice.carriedOverAt) > 0 || String(invoice.status).toLowerCase() === "debt" || (ts > 0 && ts <= lastClose));
+      if (!voided && businessDateValue(ts) === today) {
+        totals.count += 1;
+        totals.salesCents += totalCents;
+        totals.paidCents += paidCents;
+        totals.outstandingCents += outstandingCents;
+        if (invoice.serviceType === "takeaway") totals.takeawayCents += totalCents;
+        else totals.dineInCents += totalCents;
+      }
+      const entry = {
+        id: row.id, number: invoice.number || invoice.receiptNo || row.id, customerName: invoice.customerName || "Walk-in",
+        ts, serviceType: invoice.serviceType, totalCents, paidCents, outstandingCents,
+        status: voided ? "Voided" : writtenOff ? "Write off" : outstandingCents === 0 ? "Paid" : isDebt ? "Debt" : paidCents > 0 ? "Partly paid" : "Unpaid",
+      };
+      if (invoices.length < 50) invoices.push(entry);
+      if (isDebt) {
+        totals.debtCents += outstandingCents;
+        totals.debtCount += 1;
+        if (debts.length < 50) debts.push(entry);
+      }
+    }
+    res.json({ totals, invoices, debts });
+  } catch (error) { next(error); }
+});
+
 function emergencyTakeawayAllowed(account) {
   return Array.isArray(account.rights) && account.rights.includes("cape_town_takeaway");
 }
@@ -713,13 +788,18 @@ async function capeTownMpesaTransaction(client, account, requestId, method, refe
     if (Number(prompt.amount_cents) !== totalCents) throw syncEventError("emergency_mpesa_mismatch");
     transactionId = prompt.provider_transaction_id;
   }
-  const condition = method === "mpesa_prompt" ? "id = $1" : "UPPER(reference) = $1";
+  const isSuffix = method === "mpesa_receipt" && reference.length === 4;
+  const condition = transactionId ? "id = $1" : isSuffix
+    ? "reference_last4 = $1 AND amount_cents = $2 AND COALESCE(origination_time, created_at) >= $3"
+    : "UPPER(reference) = $1";
+  const params = isSuffix ? [reference, totalCents, new Date(Date.now() - 24 * 60 * 60_000)] : [transactionId || reference];
   const { rows } = await client.query(
     `SELECT id, webhook_event_id, amount_cents, allocated_cents, currency, status, reversed_at, purpose
        FROM kopokopo_transactions WHERE branch_id = 'b_cpt' AND ${condition} FOR UPDATE`,
-    [transactionId || reference]
+    params
   );
   if (!rows.length) throw syncEventError("emergency_mpesa_pending");
+  if (isSuffix && rows.length > 1) throw syncEventError("emergency_mpesa_ambiguous");
   const [transaction] = rows;
   if (rows.length !== 1 || Number(transaction.amount_cents) !== totalCents || Number(transaction.allocated_cents) !== 0
       || transaction.reversed_at || transaction.purpose === "stock_funding" || transaction.currency !== "KES"
@@ -743,7 +823,7 @@ router.post("/emergency-cashier/checkout", requireEmergencyCashier, async (req, 
   const { requestId, items, serviceType, paymentMethod, customerName } = body;
   const reference = typeof body.reference === "string" ? body.reference.trim().toUpperCase() : "";
   if (!validCapeTownCart(body) || !["cash", "invoice", "mpesa_prompt", "mpesa_receipt"].includes(paymentMethod)
-    || (paymentMethod === "mpesa_receipt" && !/^[A-Z0-9]{8,20}$/.test(reference))) {
+    || (paymentMethod === "mpesa_receipt" && !/^(?:[A-Z0-9]{4}|[A-Z0-9]{8,20})$/.test(reference))) {
     return res.status(400).json({ error: "emergency_sale_invalid" });
   }
   const id = "inv-emergency-" + requestId;
