@@ -18551,7 +18551,7 @@ function AIManagerTab({ data, sessionToken }) {
 
 /* ---- Reports ---- */
 const RSUBS = [
-  ["overview", "Overview"], ["service", "Sales by Service"], ["products", "Product Reports"], ["pnl", "Profit & Loss"],
+  ["overview", "Overview"], ["service", "Sales by Service"], ["cashier-sales", "Sales by Cashier"], ["products", "Product Reports"], ["pnl", "Profit & Loss"],
   ["inventory", "Inventory Analytics"], ["reorder", "Reorder Forecast"], ["cashier", "Debts"],
   ["open", "Open Invoices"], ["overdue", "Overdue Invoices"], ["voided", "Voided Invoices"],
   ["credit", "Debt Recovery"], ["expenses", "Expense Reports"], ["loss", "Loss & Damage"], ["transfers", "Transfer History"],
@@ -18872,6 +18872,37 @@ function ReportsTab({ data, initialTab, onOpenCashierCredit }) {
 
   const invs = activeInvoices.filter((i) => inRange(i.ts) && inBranch(i.branchId));
   const recInvs = invs.filter((i) => invRecognized(i, data)); // counted in P&L only after payment and end-of-day
+  const cashierSalesRows = (() => {
+    if (sub !== "cashier-sales") return [];
+    const employees = new Map((data.employees || []).map((employee) => [String(employee.id), employee.name]));
+    const recognizedIds = new Set(recInvs.map((invoice) => invoice.id));
+    const totals = new Map();
+    for (const invoice of invs) {
+      const cashierId = String(invoice.cashierId || "").trim();
+      const recordedName = String(invoice.cashier || invoice.cashierName || invoice.soldBy || "").trim();
+      const key = cashierId ? "id:" + cashierId : recordedName ? "name:" + recordedName.toLowerCase() : "unassigned";
+      const row = totals.get(key) || {
+        key, name: employees.get(cashierId) || recordedName || (cashierId ? cashierId : "Cashier not recorded"),
+        invoices: 0, gross: 0, recognized: 0,
+      };
+      const cents = Math.max(0, Number(invoice.totalCents) || 0);
+      row.invoices += 1;
+      row.gross += cents;
+      if (recognizedIds.has(invoice.id)) row.recognized += cents;
+      totals.set(key, row);
+    }
+    let rank = 0;
+    let previousGross = null;
+    const ranked = [...totals.values()].filter((row) => row.key !== "unassigned")
+      .sort((a, b) => b.gross - a.gross || a.name.localeCompare(b.name))
+      .map((row, index) => {
+        if (row.gross !== previousGross) rank = index + 1;
+        previousGross = row.gross;
+        return { ...row, rank };
+      });
+    const unassigned = totals.get("unassigned");
+    return unassigned ? [...ranked, { ...unassigned, rank: null }] : ranked;
+  })();
   const grossServiceSales = salesByService(invs);
   const recognizedServiceSales = salesByService(recInvs);
   const serviceRows = [
@@ -19297,6 +19328,11 @@ function ReportsTab({ data, initialTab, onOpenCashierCredit }) {
   // export builder for the active sub-report
   const buildExport = () => {
     const m = (c) => (c / 100);
+    if (sub === "cashier-sales") return {
+      name: "sales-by-cashier",
+      headers: ["Rank", "Cashier", "Invoices", "Gross sales", "Recognized sales", "Average invoice"],
+      rows: cashierSalesRows.map((row) => [row.rank ?? "—", row.name, row.invoices, m(row.gross), m(row.recognized), m(Math.round(row.gross / row.invoices))]),
+    };
     if (sub === "service") return {
       name: "sales-by-service",
       headers: ["Service", "Invoices", "Gross sales", "Recognized sales"],
@@ -19363,6 +19399,7 @@ function ReportsTab({ data, initialTab, onOpenCashierCredit }) {
     const titleMap = {
       overview: "Daily Sales Report",
       service: "Sales by Service",
+      "cashier-sales": "Sales by Cashier",
       products: "Product Sales Report",
       pnl: "Product Profit & Loss Report",
       inventory: "Inventory Report",
@@ -19513,6 +19550,21 @@ function ReportsTab({ data, initialTab, onOpenCashierCredit }) {
         </div>
       </div>
       <div className="subtabs">{RSUBS.map(([k, lbl]) => (<button key={k} className={"wtab" + (sub === k ? " on" : "")} onClick={() => setSub(k)}>{lbl}</button>))}</div>
+
+      {sub === "cashier-sales" && (
+        <div className="panel">
+          <PageHead title="Sales by Cashier" sub="Ranked by gross invoice sales for the selected branch and period. Recognized sales are paid invoices from closed business days." />
+          <div className="tablewrap"><table className="tbl">
+            <thead><tr><th>Rank</th><th>Cashier</th><th>Invoices</th><th>Gross sales</th><th>Recognized sales</th><th>Average invoice</th></tr></thead>
+            <tbody>{cashierSalesRows.map((row) => <tr key={row.key}>
+              <td>{row.rank ?? "—"}</td><td><b>{row.name}</b></td><td>{row.invoices}</td>
+              <td className="amt">{fmtExact(row.gross, cur)}</td><td className="amt">{fmtExact(row.recognized, cur)}</td>
+              <td className="amt">{fmtExact(Math.round(row.gross / row.invoices), cur)}</td>
+            </tr>)}
+            {!cashierSalesRows.length && <tr><td colSpan="6">No cashier invoices for the selected branch and period.</td></tr>}</tbody>
+          </table></div>
+        </div>
+      )}
 
       {sub === "service" && (
         <div className="panel">
