@@ -3354,14 +3354,44 @@ function stockCountLocationTotal({ fridgeQty, shelvesQty }) {
   return fridgeQty === null && shelvesQty === null ? null : (fridgeQty ?? 0) + (shelvesQty ?? 0);
 }
 
-function PhysicalCountInput({ item, disabled, productName, inputRef, onSave, onNext }) {
+function FridgeProductPicker({ products, selected, setSelected, savedIds }) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const term = query.trim().toLowerCase();
+  const matches = !open ? [] : products.filter((product) => [product.name, product.sku, product.category]
+    .some((value) => String(value || "").toLowerCase().includes(term)));
+  return <details className="fridge-product-picker" onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <summary>Add fridge products</summary>
+    {open && <>
+    <input className="input" aria-label="Search fridge products" placeholder="Search by name, SKU, or category"
+      value={query} onChange={(event) => setQuery(event.target.value)} />
+    <div className="fridge-product-options">
+      {matches.map((product) => <label key={product.id}>
+        <input type="checkbox" checked={selected.has(product.id) || savedIds.has(product.id)} disabled={savedIds.has(product.id)}
+          onChange={(event) => {
+            const checked = event.target.checked;
+            setSelected((current) => {
+              const next = new Set(current);
+              if (checked) next.add(product.id);
+              else next.delete(product.id);
+              return next;
+            });
+          }} />
+        {product.name}
+      </label>)}
+      {!matches.length && <span>No matching products.</span>}
+    </div>
+    </>}
+  </details>;
+}
+
+function PhysicalCountInput({ item, fridgeSelected, disabled, productName, inputRef, onSave, onNext }) {
   const [draft, setDraft] = useState({});
-  const [fridgeRequested, setFridgeRequested] = useState(false);
   const fridge = useRef(null);
   const shelves = useRef(null);
   const locations = stockCountLocations(item);
   const displayed = { ...locations, ...draft };
-  const showFridge = fridgeRequested || displayed.fridgeQty != null;
+  const showFridge = fridgeSelected || locations.fridgeQty != null;
   const total = stockCountLocationTotal(displayed);
   const advance = () => {
     fridge.current?.blur();
@@ -3392,9 +3422,6 @@ function PhysicalCountInput({ item, disabled, productName, inputRef, onSave, onN
     {field("shelvesQty", "Shelves", shelves, () => showFridge ? fridge.current?.focus() : advance())}
     {showFridge && field("fridgeQty", "Fridge", fridge, advance)}
     {showFridge && <strong className="physical-count-total" aria-label={"Total count for " + productName}>Total {total ?? "—"}</strong>}
-    {!showFridge && !disabled && <button type="button" className="btn xs btn-ghost"
-      aria-label={"Add fridge count for " + productName}
-      onClick={() => setFridgeRequested(true)}>+ Fridge</button>}
     {!disabled && <button type="button" className="btn sm btn-ghost physical-count-next"
       aria-label={"Save count for " + productName + " and go to next product"}
       onPointerDown={(event) => { if ([fridge.current, shelves.current].includes(document.activeElement)) event.preventDefault(); }}
@@ -5987,6 +6014,11 @@ body{overscroll-behavior:none}
 .physical-count-location{display:grid;gap:4px;width:76px;font-size:12px}
 .physical-count-location .input{width:100%;min-width:0;font-family:var(--font-mono)}
 .physical-count-total{white-space:nowrap;align-self:center}
+.fridge-product-picker{margin:8px 0 12px}
+.fridge-product-picker summary{cursor:pointer;font-weight:600;width:fit-content}
+.fridge-product-picker > .input{margin-top:8px;width:min(100%,340px)}
+.fridge-product-options{display:grid;gap:6px;max-height:180px;overflow:auto;margin-top:8px}
+.fridge-product-options label{display:flex;gap:8px;align-items:center;min-height:30px}
 @media(max-width:640px){
   .mobile-count-list{overflow:visible;border:0}
   .mobile-count-list :is(.tbl,.table){display:block;min-width:0;width:100%}
@@ -13886,6 +13918,8 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow, onOpenStockFile
   const CORRECTION_REASONS = ["Incorrect quantity entered", "Wrong purchase quantity", "Duplicate stock entry", "Wrong opening stock", "Wrong stock count", "Other"];
   const bname = data.branches.find((b) => b.id === bId)?.name || "branch";
   const session = useMemo(() => activeStockCountSession(data, bId), [data.stockCountSessions, bId]);
+  const [fullFridgeProducts, setFullFridgeProducts] = useState(() => new Set());
+  useEffect(() => setFullFridgeProducts(new Set()), [bId, session?.id]);
   const quickDraft = useMemo(() => activeQuickInventoryDraft(data.stockCountSessions, bId), [data.stockCountSessions, bId]);
   const operator = stockCountOperator(data);
   const liveStock = useCountStockLookup(data, bId);
@@ -14586,6 +14620,9 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow, onOpenStockFile
             {[["all", "All"], ["uncounted", "Uncounted"], ["counted", "Counted"], ["variance", "Variances"]].map(([k, l]) => <button key={k} className={"seg" + (filter === k ? " on" : "")} onClick={() => { setFilter(k); setCountPage(0); }}>{l}</button>)}
             <span className="cfilthint">{visibleRows.length} matching · Enter saves and advances</span>
           </div>
+          {session.status === "open" && <FridgeProductPicker products={rows.map((row) => row.product)}
+            selected={fullFridgeProducts} setSelected={setFullFridgeProducts}
+            savedIds={new Set(rows.filter((row) => row.fridgeQty != null).map((row) => row.productId))} />}
           <div className="tablewrap stock-count-table mobile-count-list">
             <table className="tbl"><thead><tr><th>Product</th><th>Expected</th><th>With shops</th><th>Counted</th><th>Variance</th><th>Value</th><th>Final</th></tr></thead>
               <tbody>{pageRows.map((row) => (
@@ -14595,7 +14632,7 @@ function StockTab({ data, update, branch, onNavigate, onSyncNow, onOpenStockFile
                   <td data-count-label="With shops" style={{ fontWeight: 700, color: row.externalLoanQty ? "var(--accent)" : "var(--muted-2)" }}>{row.externalLoanQty || "-"}</td>
                   <td className="count-entry-cell"><PhysicalCountInput productName={row.product.name}
                     inputRef={(node) => { if (node) countInputRefs.current.set(row.productId, node); else countInputRefs.current.delete(row.productId); }}
-                    disabled={session.status !== "open"} item={row} onSave={(location, value) => changeCount(row.productId, location, () => value)}
+                    disabled={session.status !== "open"} item={row} fridgeSelected={fullFridgeProducts.has(row.productId)} onSave={(location, value) => changeCount(row.productId, location, () => value)}
                     onNext={() => focusCountInput(visibleCountIds[visibleCountIds.indexOf(row.productId) + 1])} /></td>
                   <td data-count-label="Variance" style={{ fontWeight: 700, color: row.varianceQty < 0 ? "var(--danger)" : row.varianceQty > 0 ? "var(--ok)" : "var(--muted-2)" }}>{row.countedQty === null ? "-" : (row.varianceQty > 0 ? "+" : "") + row.varianceQty}</td>
                   <td className="amt" data-count-label="Value">{fmt(row.valueImpact, cur)}</td>
@@ -14798,6 +14835,8 @@ function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, o
   const bname = data.branches.find((b) => b.id === bId)?.name || "branch";
   const lockedSession = activeStockCountSession(data, bId);
   const draft = activeQuickInventoryDraft(data.stockCountSessions, bId);
+  const [quickFridgeProducts, setQuickFridgeProducts] = useState(() => new Set());
+  useEffect(() => setQuickFridgeProducts(new Set()), [bId]);
   const counts = quickInventoryDraftCounts(draft);
   const draftItemsByProduct = new Map((draft?.items || []).map((item) => [item.productId, item]));
   const externalLoanQtyByProduct = useMemo(
@@ -14815,9 +14854,10 @@ function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, o
     || productMatchesCatalog(p, countBarcode)
   )).slice(0, 60) : [];
   const selectedProducts = products.filter((p) => Object.prototype.hasOwnProperty.call(counts, p.id));
+  const countProducts = products.filter((p) => Object.prototype.hasOwnProperty.call(counts, p.id) || quickFridgeProducts.has(p.id));
   const displayedProducts = term
-    ? [...selectedProducts, ...matches.filter((p) => !Object.prototype.hasOwnProperty.call(counts, p.id))]
-    : selectedProducts;
+    ? [...countProducts, ...matches.filter((p) => !Object.prototype.hasOwnProperty.call(counts, p.id) && !quickFridgeProducts.has(p.id))]
+    : countProducts;
   const displayedCountIds = displayedProducts.map((product) => product.id);
   const page = Math.min(countPage, Math.max(0, Math.ceil(displayedProducts.length / pageSize) - 1));
   const pageProducts = compact ? displayedProducts.slice(page * pageSize, (page + 1) * pageSize) : displayedProducts;
@@ -15122,6 +15162,9 @@ function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, o
           <button className="btn sm btn-primary" disabled={!!lockedSession || !selectedRows.length} onClick={applyCounts}><Check /> Apply selected counts</button>
         </div>
         {externalLoanUnits > 0 && <div className="notice" style={{ margin: "0 18px 12px" }}><ArrowLeftRight /> Products with outside shops are shown separately below and are not counted as cashier shortages.</div>}
+        {!lockedSession && <FridgeProductPicker products={products} selected={quickFridgeProducts}
+          setSelected={setQuickFridgeProducts} savedIds={new Set((draft?.items || [])
+            .filter((item) => item.fridgeQty != null).map((item) => item.productId))} />}
         <div className="tablewrap mobile-count-list quick-count-list">
           <table className="table">
             <thead><tr><th>Product</th><th>Current</th><th>With shops</th><th style={{ width: 170 }}>Physical count</th><th>Difference</th><th style={{ width: 70 }}></th></tr></thead>
@@ -15139,7 +15182,7 @@ function QuickInventoryTab({ data, update, branch, initialBranchId, onSyncNow, o
                   <td data-count-label="With shops"><b style={{ color: externalLoanQty ? "var(--accent)" : "var(--muted-2)" }}>{externalLoanQty || "-"}</b></td>
                   <td className="count-entry-cell"><PhysicalCountInput productName={p.name}
                     inputRef={(node) => { if (node) countInputRefs.current.set(p.id, node); else countInputRefs.current.delete(p.id); }}
-                    item={draftItemsByProduct.get(p.id)} disabled={!!lockedSession} onSave={(location, value) => persistDraftCount(p.id, location, value)}
+                    item={draftItemsByProduct.get(p.id)} fridgeSelected={quickFridgeProducts.has(p.id)} disabled={!!lockedSession} onSave={(location, value) => persistDraftCount(p.id, location, value)}
                     onNext={() => focusCountInput(displayedCountIds[displayedCountIds.indexOf(p.id) + 1])} /></td>
                   <td data-count-label="Difference"><b className={difference === null ? "" : difference < 0 ? "bad" : difference > 0 ? "good" : ""}>{difference === null ? "-" : (difference > 0 ? "+" : "") + difference}</b></td>
                   <td>{selected && <button className="iconbtn" title="Remove from quick inventory" onClick={() => clearSelection(p.id)}><Trash2 /></button>}</td>

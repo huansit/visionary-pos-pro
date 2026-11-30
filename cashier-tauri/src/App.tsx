@@ -2959,11 +2959,15 @@ function SupervisorStockCountView({
   const countInputs = useRef(new Map<string, HTMLInputElement>());
   const [counts, setCounts] = useState<Record<string, { fridge: string; shelves: string }>>({});
   const [fridgeProducts, setFridgeProducts] = useState<Set<string>>(() => new Set());
+  const [fridgePickerOpen, setFridgePickerOpen] = useState(false);
+  const [fridgeQuery, setFridgeQuery] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [sessionStartedAt] = useState(() => Date.now());
   const activeProducts = useMemo(() => products.filter((product) =>
     !["disabled", "inactive", "deleted"].includes(String(product.status || "active").trim().toLowerCase())), [products]);
+  const fridgeMatches = fridgePickerOpen ? activeProducts.filter((product) => [product.name, product.sku, product.category]
+    .some((value) => normalize(String(value || "")).includes(normalize(fridgeQuery)))) : [];
   const filteredProducts = useMemo(() => {
     const term = normalize(query);
     return activeProducts.filter((product) => !term || [product.name, product.sku, product.barcode, ...(product.barcodes || [])]
@@ -3070,6 +3074,32 @@ function SupervisorStockCountView({
       <small>Press Enter for the next product. Confirm the count with PIN or fingerprint.</small>
     </div>
     <div className="stock-count-search"><Search size={18} /><input value={query} onChange={(event) => { setQuery(event.target.value); setPage(0); }} placeholder="Search product, SKU, or barcode" autoFocus /></div>
+    <details className="stock-count-fridge-picker" onToggle={(event) => setFridgePickerOpen(event.currentTarget.open)}>
+      <summary>Add fridge products</summary>
+      {fridgePickerOpen && <>
+        <input value={fridgeQuery} onChange={(event) => setFridgeQuery(event.target.value)}
+          aria-label="Search fridge products" placeholder="Search by name, SKU, or category" />
+        <div className="stock-count-fridge-options">
+          {fridgeMatches.map((product) => {
+            const saved = Boolean(counts[product.id]?.fridge);
+            return <label key={product.id}>
+              <input type="checkbox" checked={fridgeProducts.has(product.id) || saved} disabled={saved}
+                onChange={(event) => {
+                  const checked = event.target.checked;
+                  setFridgeProducts((current) => {
+                    const next = new Set(current);
+                    if (checked) next.add(product.id);
+                    else next.delete(product.id);
+                    return next;
+                  });
+                }} />
+              {product.name}
+            </label>;
+          })}
+          {!fridgeMatches.length && <span>No matching products.</span>}
+        </div>
+      </>}
+    </details>
     <div className="stock-count-page-controls">
       <label><input type="checkbox" checked={reviewedOnly} onChange={(event) => { setReviewedOnly(event.target.checked); setPage(0); }} /> Counted only</label>
       <div aria-label="Stock count pages">
@@ -3103,9 +3133,7 @@ function SupervisorStockCountView({
                   }} />
               </label>
             ))}
-            {showFridge ? <strong>Total {hasCount ? Number(counts[product.id].fridge) + Number(counts[product.id].shelves) : "—"}</strong>
-              : <button type="button" className="stock-count-secondary" aria-label={"Add fridge count for " + product.name}
-                onClick={() => setFridgeProducts((current) => new Set(current).add(product.id))}>+ Fridge</button>}
+            {showFridge && <strong>Total {hasCount ? Number(counts[product.id].fridge) + Number(counts[product.id].shelves) : "—"}</strong>}
           </div>
         </article>;
       })}
