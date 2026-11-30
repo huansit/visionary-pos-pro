@@ -4131,6 +4131,21 @@ test("emergency browser checkout requires active access and saves a sale once", 
     assert.equal(body.debts[0].id, "cape-sales-debt");
     assert.ok(!body.invoices.some((invoice) => invoice.id === "cape-sales-other-cashier"));
   });
+  const closeId = "cape-cashier-business-day-test";
+  const closedAt = Date.now() - 864e5;
+  await withAdminSession(request(app).post("/api/sync/push")).send({ events: [{
+    id: closeId, type: "endOfDay", branchId,
+    payload: { branchId, periodStartedAt: closedAt - 2 * 864e5, periodEndedAt: closedAt, ts: closedAt },
+  }] }).expect(200).expect(({ body }) => assert.ok(body.accepted.includes(closeId)));
+  await call("get", "catalog").expect(200).expect(({ body }) => {
+    assert.ok(body.businessDays.some((period) => period.id === closeId));
+  });
+  await call("get", "sales").query({ businessDay: closeId }).expect(200).expect(({ body }) => {
+    assert.deepEqual(body.invoices.map((invoice) => invoice.id), ["cape-sales-debt"]);
+  });
+  await call("get", "sales").query({ businessDay: "current" }).expect(200).expect(({ body }) => {
+    assert.equal(body.invoices.length, 3);
+  });
   await request(app).get("/api/sync/pull").set("X-Session-Token", login.sessionToken).expect(401);
   await withAdminSession(request(app).post("/api/sync/emergency-cashier/access"))
     .send({ cashierIds: [], minutes: 0 }).expect(200);

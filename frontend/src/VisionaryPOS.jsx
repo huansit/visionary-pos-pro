@@ -6090,6 +6090,16 @@ body{overscroll-behavior:none}
 .cape-service-options .dine{background:#e5f4ec;color:#174833;border-color:#a4ccba}
 .cape-service-options .takeaway{background:#fff1e5;color:#75370e;border-color:#e1b794}
 .cape-service-options .btn[aria-pressed=true]{outline:2px solid currentColor;outline-offset:-3px}
+.cape-checkout-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.cape-checkout-options .btn{display:grid;place-content:center;gap:3px;min-height:64px;height:auto;padding:8px;text-align:center}
+.cape-checkout-options strong{font-size:17px}
+.cape-checkout-options small{font-size:11px;font-weight:600}
+.cape-checkout-options .save{color:#523619;background:#fbefd9;border:1px solid #d6b884}
+.cape-checkout-options .sell{color:#154d37;background:#def3e8;border:1px solid #98c7ad}
+.cape-checkout-options .btn[aria-pressed=true]{box-shadow:inset 0 0 0 2px currentColor}
+.cape-checkout-submit.save{background:#866037;color:#fff}
+.cape-checkout-submit.sell{background:#17664a;color:#fff}
+.cape-business-day{min-width:0;width:100%}
 .cape-sales-grid{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:16px}
 .cape-cart{display:grid;align-content:start;gap:10px;border:1px solid var(--border);border-radius:14px;padding:12px}
 .cape-cart h2{margin:0}
@@ -7864,7 +7874,7 @@ function EmergencyCashier() {
       </header>
       {message && <p className="panel cape-sale-feedback" role="alert">{message}</p>}
       {receipt && <p className="panel cape-sale-feedback" role="status"><b>{receipt.number}</b> · {fmt(receipt.totalCents, "KES")} · {receipt.paymentMethod?.startsWith("mpesa_") ? "M-Pesa paid" : receipt.paidCents ? "Cash paid" : "Unpaid invoice"}</p>}
-      <CapeTownCashierSales token={token} latestReceipt={receipt?.number} />
+      <CapeTownCashierSales token={token} latestReceipt={receipt?.number} businessDays={catalog?.businessDays} />
       {newMpesa.latest && <div className="panel cape-sale-feedback cape-mpesa-alert">
         <div><span role="status">New M-Pesa payment · {fmt(newMpesa.latest.amountCents, newMpesa.latest.currency || "KES")}</span>{" "}
           <MpesaReference key={newMpesa.latest.id} value={newMpesa.latest.referenceMasked} /></div>
@@ -7873,7 +7883,7 @@ function EmergencyCashier() {
           setNewMpesa({ count: 0, latest: null });
         }}>View</button>
       </div>}
-      {mpesaOpen && <CapeTownMpesaReceipts token={token} />}
+      {mpesaOpen && <CapeTownMpesaReceipts token={token} businessDays={catalog?.businessDays} dayClosedAt={catalog?.dayClosedAt} />}
       <form className="panel emergency-fields cape-register-content" onSubmit={submit}>
         {pending ? <p>{pending.paymentMethod.startsWith("mpesa_") ? "Checking for a matching M-Pesa payment." : "Retry the pending sale to check whether the server saved it."}</p> : catalog && <>
           {catalog.takeaway && <section className="cape-service" aria-labelledby="cape-service-title">
@@ -7907,11 +7917,11 @@ function EmergencyCashier() {
                 })}>−</button>
             </div>)}
             {Object.keys(cart).length > 0 && <button type="button" className="btn btn-ghost" onClick={() => setCart({})}>Clear cart</button>}
-            <div className="cape-service-options" role="group" aria-label="Checkout options">
-              <button type="button" className="btn btn-ghost" aria-pressed={payment === "invoice"} onClick={() => setPayment("invoice")}>Save invoice for admin</button>
-              <button type="button" className="btn btn-ghost" aria-pressed={payment !== "invoice"} onClick={() => {
+            <div className="cape-checkout-options" role="group" aria-label="Checkout options">
+              <button type="button" className="btn save" aria-pressed={payment === "invoice"} onClick={() => setPayment("invoice")}><strong>Save</strong><small>Unpaid invoice</small></button>
+              <button type="button" className="btn sell" aria-pressed={payment !== "invoice"} onClick={() => {
                 if (payment === "invoice") setPayment("mpesa_prompt");
-              }}>Complete sale</button>
+              }}><strong>Sell</strong><small>M-Pesa payment</small></button>
             </div>
             <label>Customer<input className="input" value={customer} onChange={(event) => setCustomer(event.target.value)}
               required={payment === "invoice"} maxLength={120} placeholder={payment === "invoice" ? "Customer name" : "Walk-in"} /></label>
@@ -7924,8 +7934,8 @@ function EmergencyCashier() {
             {payment === "mpesa_receipt" && <label>Last 4 characters of the M-Pesa receipt<input className="input" required
               pattern="[A-Za-z0-9]{4}" maxLength={4} autoCapitalize="characters" value={mpesaReference}
               onChange={(event) => setMpesaReference(event.target.value.replace(/[^a-z0-9]/gi, "").toUpperCase())} /></label>}
-            <button className="btn btn-primary" disabled={busy || !lines.length}>{busy ? "Checking sale…" :
-              (payment === "mpesa_prompt" ? "Send prompt" : payment === "mpesa_receipt" ? "Verify and complete sale" : "Save invoice") + " · " + fmt(total, "KES")}</button>
+            <button className={"btn cape-checkout-submit " + (payment === "invoice" ? "save" : "sell")} disabled={busy || !lines.length}>{busy ? "Checking sale…" :
+              (payment === "mpesa_prompt" ? "Send prompt" : payment === "mpesa_receipt" ? "Verify and sell" : "Save") + " · " + fmt(total, "KES")}</button>
             </div>
           </div>}
         </>}
@@ -7952,16 +7962,30 @@ function EmergencyCashier() {
   </main>;
 }
 
-function CapeTownCashierSales({ token, latestReceipt }) {
+function CapeTownBusinessDayFilter({ businessDays = [], value, onChange, includeDateRanges = false }) {
+  return <select className="select cape-business-day" aria-label="Business day" value={value} onChange={(event) => onChange(event.target.value)}>
+    <option value="all">All business days</option>
+    <option value="current">Current business day</option>
+    {businessDays.map((period) => <option key={period.id} value={period.id}>
+      {period.businessDate || businessDateValue(period.endedAt)} · Closed {dt(period.closedAt)}
+    </option>)}
+    {includeDateRanges && <optgroup label="Rolling date ranges">
+      <option value="last-24h">Last 24 hours</option><option value="last-7d">Last 7 days</option>
+    </optgroup>}
+  </select>;
+}
+
+function CapeTownCashierSales({ token, latestReceipt, businessDays }) {
   const [data, setData] = useState(null);
   const [view, setView] = useState("");
+  const [businessDay, setBusinessDay] = useState("all");
   const [refresh, setRefresh] = useState(0);
   const [error, setError] = useState("");
   useEffect(() => {
     let cancelled = false;
     const load = async () => {
       try {
-        const response = await syncFetch(syncConfig().apiBaseUrl + "/api/sync/emergency-cashier/sales", {
+        const response = await syncFetch(syncConfig().apiBaseUrl + "/api/sync/emergency-cashier/sales?" + new URLSearchParams({ businessDay }), {
           headers: { "X-Session-Token": token }, cache: "no-store",
         });
         if (!response.ok) throw new Error(response.status === 401 || response.status === 403
@@ -7974,7 +7998,7 @@ function CapeTownCashierSales({ token, latestReceipt }) {
     };
     void load();
     return () => { cancelled = true; };
-  }, [token, latestReceipt, refresh]);
+  }, [token, latestReceipt, refresh, businessDay]);
   const toggle = (next) => {
     setView(view === next ? "" : next);
     if (view !== next) setRefresh((value) => value + 1);
@@ -7998,13 +8022,17 @@ function CapeTownCashierSales({ token, latestReceipt }) {
         <button type="button" className="btn xs btn-ghost" aria-expanded={view === "invoices"} onClick={() => toggle("invoices")}>Recent invoices</button>
         <button type="button" className="btn xs btn-ghost" aria-expanded={view === "debts"} onClick={() => toggle("debts")}>Debts ({totals.debtCount})</button>
       </div>
+      {view === "invoices" && <CapeTownBusinessDayFilter businessDays={businessDays} value={businessDay} onChange={(day) => {
+        setData((current) => current && { ...current, invoices: null });
+        setBusinessDay(day);
+      }} />}
       {view && (entries?.length ? <div className="cape-sales-list" aria-label={view === "debts" ? "Recent debts" : "Recent invoices"}>
         {entries.map((invoice) => <div className="cape-mpesa-row" key={invoice.id}>
           <div><strong>{invoice.number}</strong><small>{invoice.customerName} · {dt(invoice.ts)}</small></div>
           <div className="cape-mpesa-amount"><strong>{fmt(invoice.totalCents, "KES")}</strong>
             <small>{invoice.status}{invoice.outstandingCents > 0 ? " · " + fmt(invoice.outstandingCents, "KES") + " due" : ""}</small></div>
         </div>)}
-      </div> : <p>{view === "debts" ? "No outstanding debts." : "No invoices found."}</p>)}
+      </div> : <p>{view === "debts" ? "No outstanding debts." : entries ? "No invoices found." : "Loading invoices…"}</p>)}
     </> : <p role="status">Loading sales…</p>}
   </section>;
 }
@@ -8019,13 +8047,16 @@ async function fetchCapeTownMpesaReceipts(token, filters) {
   return (data.transactions || []).filter((row) => row.providerVerified && row.purpose !== "stock_funding");
 }
 
-function CapeTownMpesaReceipts({ token }) {
+function CapeTownMpesaReceipts({ token, businessDays, dayClosedAt }) {
   const [receipts, setReceipts] = useState(null);
   const [error, setError] = useState("");
   const [refresh, setRefresh] = useState(0);
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("all");
-  const [days, setDays] = useState("all");
+  const [businessDay, setBusinessDay] = useState("all");
+  const period = businessDays?.find((entry) => entry.id === businessDay);
+  const from = period?.startedAt || (businessDay === "current" ? dayClosedAt : 0);
+  const to = period?.endedAt;
   useEffect(() => {
     let cancelled = false;
     let loading = false;
@@ -8033,8 +8064,11 @@ function CapeTownMpesaReceipts({ token }) {
       if (document.hidden || loading) return;
       loading = true;
       try {
+        const rollingDays = businessDay === "last-24h" ? 1 : businessDay === "last-7d" ? 7 : 0;
+        const start = rollingDays ? Date.now() - rollingDays * 864e5 : from ? from + 1 : 0;
         const data = await fetchCapeTownMpesaReceipts(token, { search: search.trim(), status,
-          ...(days === "all" ? {} : { from: new Date(Date.now() - Number(days) * 864e5).toISOString() }) });
+          ...(start ? { from: new Date(start).toISOString() } : {}),
+          ...(to ? { to: new Date(to).toISOString() } : {}) });
         if (!cancelled) {
           setReceipts(data);
           setError("");
@@ -8055,7 +8089,7 @@ function CapeTownMpesaReceipts({ token }) {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", load);
     };
-  }, [token, refresh, search, status, days]);
+  }, [token, refresh, search, status, businessDay, from, to]);
   return <section className="panel cape-mpesa" aria-labelledby="cape-mpesa-title">
     <div className="emergency-toolbar cape-register-actions">
       <h2 id="cape-mpesa-title">M-Pesa receipts</h2>
@@ -8068,9 +8102,8 @@ function CapeTownMpesaReceipts({ token }) {
         <option value="all">All statuses</option><option value="available">Available</option><option value="partial">Partially allocated</option>
         <option value="allocated">Allocated</option><option value="reversed">Reversed</option>
       </select>
-      <select className="select" aria-label="Receipt date range" value={days} onChange={(event) => { setReceipts(null); setDays(event.target.value); }}>
-        <option value="all">All dates</option><option value="1">Last 24 hours</option><option value="7">Last 7 days</option>
-      </select>
+      <CapeTownBusinessDayFilter businessDays={businessDays} value={businessDay} includeDateRanges
+        onChange={(day) => { setReceipts(null); setBusinessDay(day); }} />
     </div>
     {error ? <p role="alert">{error}</p> : !receipts ? <p role="status">Loading receipts…</p> : !receipts.length
       ? <p>No matching receipts.</p> : <div className="cape-mpesa-list">
