@@ -3686,10 +3686,10 @@ function cameraTorchSupported(capabilities) {
 async function applyCameraSetting(track, key, value) {
   const { advanced = [], ...base } = track.getConstraints?.() || {};
   delete base[key];
-  const retained = advanced.map(({ [key]: _previous, ...settings }) => settings)
-    .filter((settings) => Object.keys(settings).length);
-  await track.applyConstraints({ ...base, advanced: [...retained, { [key]: value }] });
-  const reported = track.getSettings?.()[key];
+  // Older Chromium camera implementations read only the first advanced set.
+  const cameraSettings = Object.assign({}, ...advanced, { [key]: value });
+  await track.applyConstraints({ ...base, advanced: [cameraSettings] });
+  const reported = track.getSettings?.()?.[key];
   return reported === undefined || reported === value;
 }
 
@@ -3708,7 +3708,21 @@ async function applyCameraAutofocus(track, capabilities = cameraTrackCapabilitie
 
 async function applyCameraTorch(track, enabled, capabilities = cameraTrackCapabilities(track)) {
   if (!track?.applyConstraints || !cameraTorchSupported(capabilities)) throw new Error("torch_unavailable");
-  if (!await applyCameraSetting(track, "torch", Boolean(enabled))) throw new Error("torch_unavailable");
+  const previous = track.getConstraints?.() || {};
+  const torch = Boolean(enabled);
+  try {
+    if (await applyCameraSetting(track, "torch", torch)) return;
+  } catch (_) {
+    // Some camera drivers reject focus and torch in the same request.
+  }
+  const { advanced: _advanced, torch: _torch, ...base } = previous;
+  try {
+    await track.applyConstraints({ ...base, advanced: [{ torch }] });
+    const reported = track.getSettings?.()?.torch;
+    if (reported === undefined || reported === torch) return;
+  } catch (_) {}
+  await track.applyConstraints(previous).catch(() => {});
+  throw new Error("torch_unavailable");
 }
 function prepareBarcodeSuccessTone() {
   const AudioContextClass = window.AudioContext || window.webkitAudioContext;
