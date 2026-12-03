@@ -1,8 +1,7 @@
-import { branchBusinessDays } from "./branchBusinessDays.js";
+import { loadCapeTownDailyInvoiceAudit } from "./capeTownDailyInvoiceAudit.js";
 import { q } from "../db.js";
 
 const DAY = 24 * 60 * 60 * 1000;
-const NAIROBI_OFFSET = 3 * 60 * 60 * 1000;
 
 function n(value) {
   const parsed = Number(value);
@@ -86,22 +85,28 @@ function invoiceTotal(inv) {
 }
 
 export async function reportSales({ days = 1 } = {}) {
-  const [snapshot, periodInfo] = await Promise.all([
-    loadSnapshot(),
-    days === 1 ? branchBusinessDays("b_cpt") : null,
-  ]);
+  if (days === 1) {
+    const audit = await loadCapeTownDailyInvoiceAudit();
+    if (!audit) return "Cape Town has no M-Pesa ledger history for the Reconciliation Audit yet.";
+    return [
+      "Cape Town · Reconciliation Audit · Current business day",
+      "Total invoices: " + audit.invoiceCount,
+      "Invoice total: " + money(audit.invoiceValueCents),
+      "Paid on invoices: " + money(audit.invoicePaidCents),
+      "Balance due: " + money(audit.invoiceBalanceCents),
+    ].join("\n");
+  }
+
+  const snapshot = await loadSnapshot();
   const now = Date.now();
-  const start = days === 1
-    ? periodInfo.dayClosedAt ?? (Math.floor((now + NAIROBI_OFFSET) / DAY) * DAY - NAIROBI_OFFSET)
-    : now - days * DAY;
+  const start = now - days * DAY;
   const invoices = snapshot.invoices.filter((invoice) =>
     invoice.branchId === "b_cpt" && !invoice.archived &&
     invoice.salesTimestamp >= start && invoice.salesTimestamp <= now &&
-    (!periodInfo?.dayClosedAt || invoice.salesTimestamp > periodInfo.dayClosedAt) &&
     !["void", "voided", "cancelled", "canceled"].includes(String(invoice.status).toLowerCase())
   );
   const total = invoices.reduce((sum, invoice) => sum + invoiceTotal(invoice), 0);
-  const period = days === 1 ? "current business day" : "last " + days + " days";
+  const period = "last " + days + " days";
   const dineIn = invoices.filter((invoice) => invoice.serviceType === "dine_in");
   const takeaway = invoices.filter((invoice) => invoice.serviceType === "takeaway");
   return [
