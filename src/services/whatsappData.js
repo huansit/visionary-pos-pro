@@ -85,11 +85,7 @@ function invoiceTotal(inv) {
   return cents(inv.totalCents ?? inv.total ?? inv.amountCents);
 }
 
-export async function reportSales({ days = 1, branch } = {}) {
-  if (branch && !["cape town", "b_cpt"].includes(branch.trim().toLowerCase())) {
-    return "WhatsApp sales reports are configured for Cape Town.";
-  }
-
+export async function reportSales({ days = 1 } = {}) {
   const [snapshot, periodInfo] = await Promise.all([
     loadSnapshot(),
     days === 1 ? branchBusinessDays("b_cpt") : null,

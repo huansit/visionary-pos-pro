@@ -191,9 +191,9 @@ function canRunCommand(actor, command) {
 }
 
 const commands = [
-  { name: "today_sales", pattern: /^(today'?s sales|today sales|sales today|branch sales|view branch sales)(?:\s+(.+))?$/i, minRole: "SUPERVISOR", run: ([, branch]) => reportSales({ days: 1, branch }) },
-  { name: "weekly_sales", pattern: /^(sales this week|weekly sales)(?:\s+(.+))?$/i, minRole: "ADMIN", run: ([, branch]) => reportSales({ days: 7, branch }) },
-  { name: "monthly_sales", pattern: /^monthly sales(?:\s+(.+))?$/i, minRole: "ADMIN", run: ([, branch]) => reportSales({ days: 30, branch }) },
+  { name: "today_sales", pattern: /^(today['’]?s sales|today sales|sales today|branch sales|view branch sales)(?:\s+(?:cape town|b_cpt))?$/i, minRole: "SUPERVISOR", run: () => reportSales({ days: 1 }) },
+  { name: "weekly_sales", pattern: /^(sales this week|weekly sales)(?:\s+(?:cape town|b_cpt))?$/i, minRole: "ADMIN", run: () => reportSales({ days: 7 }) },
+  { name: "monthly_sales", pattern: /^monthly sales(?:\s+(?:cape town|b_cpt))?$/i, minRole: "ADMIN", run: () => reportSales({ days: 30 }) },
   { name: "outstanding_invoices", pattern: /^(outstanding invoices|pending invoices|view pending invoices)$/i, minRole: "SUPERVISOR", run: () => reportPendingInvoices() },
   { name: "expense_summary", pattern: /^(expense summary|daily expenses|view daily expenses)$/i, minRole: "SUPERVISOR", run: () => reportExpenses({ days: 1 }) },
   { name: "low_stock", pattern: /^(low stock|low stock products|view low stock products)$/i, minRole: "SUPERVISOR", run: () => reportLowStock() },
