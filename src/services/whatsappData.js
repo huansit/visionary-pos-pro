@@ -1,6 +1,8 @@
+import { branchBusinessDays } from "./branchBusinessDays.js";
 import { q } from "../db.js";
 
 const DAY = 24 * 60 * 60 * 1000;
+const NAIROBI_OFFSET = 3 * 60 * 60 * 1000;
 
 function n(value) {
   const parsed = Number(value);
@@ -52,7 +54,18 @@ export async function loadSnapshot() {
     products: byType("product"),
     customers: byType("customer"),
     users: byType("user"),
-    invoices: events.rows.filter((row) => row.type === "invoice").map((row) => ({ id: row.id, branchId: rowBranch(row), ts: rowTs(row), ...payload(row) })),
+    invoices: events.rows.filter((row) => row.type === "invoice").map((row) => {
+      const invoice = payload(row);
+      return {
+        id: row.id,
+        ts: rowTs(row),
+        ...invoice,
+        branchId: rowBranch(row),
+        salesTimestamp: [invoice.ts, invoice.issuedAt, invoice.createdAt, invoice.date, row.client_ts]
+          .map((value) => Number(value) || (typeof value === "string" ? Date.parse(value) : 0))
+          .find((value) => Number.isFinite(value) && value > 0) || 0,
+      };
+    }),
     payments: events.rows.filter((row) => row.type === "payment").map((row) => ({ id: row.id, branchId: rowBranch(row), ts: rowTs(row), ...payload(row) })),
     expenses: events.rows.filter((row) => row.type === "expense").map((row) => ({ id: row.id, branchId: rowBranch(row), ts: rowTs(row), ...payload(row) })),
     stockMovements: events.rows.filter((row) => row.type === "stockMovement").map((row) => ({ id: row.id, branchId: rowBranch(row), ts: rowTs(row), ...payload(row) })),
@@ -72,15 +85,36 @@ function invoiceTotal(inv) {
   return cents(inv.totalCents ?? inv.total ?? inv.amountCents);
 }
 
-export async function reportSales({ days = 1 } = {}) {
-  const snapshot = await loadSnapshot();
-  const start = Date.now() - days * DAY;
-  const invoices = snapshot.invoices.filter((inv) => inRange(inv, start));
-  const total = invoices.reduce((sum, inv) => sum + invoiceTotal(inv), 0);
-  const byBranch = new Map();
-  invoices.forEach((inv) => byBranch.set(inv.branchId || "all", (byBranch.get(inv.branchId || "all") || 0) + invoiceTotal(inv)));
-  const lines = [...byBranch.entries()].map(([branchId, value]) => `- ${branchName(snapshot, branchId)}: ${money(value)}`);
-  return [`Sales ${days === 1 ? "today" : `last ${days} days`}`, `Transactions: ${invoices.length}`, `Total: ${money(total)}`, ...lines].join("\n");
+export async function reportSales({ days = 1, branch } = {}) {
+  if (branch && !["cape town", "b_cpt"].includes(branch.trim().toLowerCase())) {
+    return "WhatsApp sales reports are configured for Cape Town.";
+  }
+
+  const [snapshot, periodInfo] = await Promise.all([
+    loadSnapshot(),
+    days === 1 ? branchBusinessDays("b_cpt") : null,
+  ]);
+  const now = Date.now();
+  const start = days === 1
+    ? periodInfo.dayClosedAt ?? (Math.floor((now + NAIROBI_OFFSET) / DAY) * DAY - NAIROBI_OFFSET)
+    : now - days * DAY;
+  const invoices = snapshot.invoices.filter((invoice) =>
+    invoice.branchId === "b_cpt" && !invoice.archived &&
+    invoice.salesTimestamp >= start && invoice.salesTimestamp <= now &&
+    (!periodInfo?.dayClosedAt || invoice.salesTimestamp > periodInfo.dayClosedAt) &&
+    !["void", "voided", "cancelled", "canceled"].includes(String(invoice.status).toLowerCase())
+  );
+  const total = invoices.reduce((sum, invoice) => sum + invoiceTotal(invoice), 0);
+  const period = days === 1 ? "current business day" : "last " + days + " days";
+  const dineIn = invoices.filter((invoice) => invoice.serviceType === "dine_in");
+  const takeaway = invoices.filter((invoice) => invoice.serviceType === "takeaway");
+  return [
+    "Cape Town sales · " + period,
+    "Invoices: " + invoices.length,
+    "Total: " + money(total),
+    "Dine in: " + money(dineIn.reduce((sum, invoice) => sum + invoiceTotal(invoice), 0)),
+    "Take away: " + money(takeaway.reduce((sum, invoice) => sum + invoiceTotal(invoice), 0)),
+  ].join("\n");
 }
 
 export async function reportOutstandingInvoices() {
