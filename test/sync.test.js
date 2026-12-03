@@ -4046,6 +4046,42 @@ test("emergency browser checkout requires active access and saves a sale once", 
     .send({ cashierIds: [cashierId], minutes: 60 }).expect(200);
   await signIn("0000").expect(401);
   const { body: login } = await signIn("7348").expect(200);
+  const { isoCBOR } = await import("@simplewebauthn/server/helpers");
+  const rpOrigin = "https://visionarypos.cloud";
+  const passkeyCall = (route) => request(app).post("/api/auth/cape-town-cashier/passkey/" + route).set("Origin", rpOrigin);
+  await passkeyCall("register-options").send({}).expect(403);
+  await passkeyCall("sign-in-options").set("Origin", "https://example.org").send({}).expect(403);
+  const { body: registration } = await passkeyCall("register-options").set("X-Session-Token", login.sessionToken).send({}).expect(200);
+  assert.equal(registration.options.authenticatorSelection.userVerification, "required");
+  const { privateKey, publicKey } = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const jwk = publicKey.export({ format: "jwk" });
+  const key = isoCBOR.encode(new Map([[1, 2], [3, -7], [-1, 1],
+    [-2, Buffer.from(jwk.x, "base64url")], [-3, Buffer.from(jwk.y, "base64url")]]));
+  const credentialBytes = crypto.randomBytes(32);
+  const credentialId = credentialBytes.toString("base64url");
+  const rpHash = crypto.createHash("sha256").update("visionarypos.cloud").digest();
+  const clientData = (type, challenge) => Buffer.from(JSON.stringify({ type, challenge, origin: rpOrigin, crossOrigin: false }));
+  const attested = Buffer.concat([rpHash, Buffer.from([0x45, 0, 0, 0, 0]), Buffer.alloc(16), Buffer.from([0, credentialBytes.length]), credentialBytes, key]);
+  const attestationObject = Buffer.from(isoCBOR.encode(new Map([["fmt", "none"], ["attStmt", new Map()], ["authData", attested]])));
+  await passkeyCall("register").set("X-Session-Token", login.sessionToken).send({
+    challengeId: registration.challengeId,
+    credential: { id: credentialId, rawId: credentialId, type: "public-key", clientExtensionResults: {},
+      response: { attestationObject: attestationObject.toString("base64url"),
+        clientDataJSON: clientData("webauthn.create", registration.options.challenge).toString("base64url") } }
+  }).expect(200).expect({ ok: true });
+  const { body: assertion } = await passkeyCall("sign-in-options").send({}).expect(200);
+  const signedData = clientData("webauthn.get", assertion.options.challenge);
+  const authenticatorData = Buffer.concat([rpHash, Buffer.from([0x05, 0, 0, 0, 1])]);
+  const signature = crypto.sign("sha256", Buffer.concat([authenticatorData, crypto.createHash("sha256").update(signedData).digest()]), privateKey);
+  const signedRequest = { challengeId: assertion.challengeId,
+    credential: { id: credentialId, rawId: credentialId, type: "public-key", clientExtensionResults: {},
+      response: { authenticatorData: authenticatorData.toString("base64url"), clientDataJSON: signedData.toString("base64url"),
+        signature: signature.toString("base64url"), userHandle: registration.options.user.id } } };
+  const { body: passkeyLogin } = await passkeyCall("sign-in").send(signedRequest).expect(200);
+  assert.equal(passkeyLogin.account.id, cashierId);
+  await passkeyCall("sign-in").send(signedRequest).expect(400);
+  await passkeyCall("register-options").set("X-Session-Token", passkeyLogin.sessionToken).send({}).expect(403);
+
   const mpesa = (branch) => request(app).get("/api/integrations/kopokopo/cape-town-cashier/transactions")
     .query({ branchId: branch }).set("X-Session-Token", login.sessionToken);
   await mpesa("b_sip").expect(403);

@@ -1,8 +1,9 @@
 import { Router } from "express";
 import bcrypt from "bcryptjs";
 import crypto from "node:crypto";
+import { generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse } from "@simplewebauthn/server";
 import { isMySql, q } from "../db.js";
-import { requireAdminOrSupervisor, requireDevice, requireOwnerOrAdmin, requireUserSession, touchTerminalPresence } from "../auth.js";
+import { requireAdminOrSupervisor, requireDevice, requireOwnerOrAdmin, requireUserSession, touchTerminalPresence, loadUserSession } from "../auth.js";
 import { ensureEnvironmentSchema, getActiveEnvironmentMode, sameEnvironment } from "../environment.js";
 import { signDeviceToken, verifyDeviceToken } from "../token.js";
 import { generateCode, normalizeTarget, sendPasswordResetEmail, sendVerificationCode, validTarget } from "../verification.js";
@@ -1582,6 +1583,173 @@ router.post("/fingerprints/failed", async (req, res) => {
   res.json({ ok: true });
 });
 
+
+const capeTownPasskeyOrigin = new URL(process.env.CAPE_TOWN_PASSKEY_ORIGIN || "https://visionarypos.cloud");
+const capeTownPasskeyChallenges = new Map();
+const capeTownPinEnrollments = new Map();
+const capeTownPasskeyAttempts = new Map();
+const capeTownPasskeyChallengeMs = 2 * 60_000;
+const capeTownPasskeyEnrollmentMs = 5 * 60_000;
+let capeTownPasskeySchema;
+
+function ensureCapeTownPasskeySchema() {
+  capeTownPasskeySchema ||= q(`CREATE TABLE IF NOT EXISTS cape_town_cashier_passkeys (
+    credential_hash VARCHAR(64) PRIMARY KEY,
+    credential_id TEXT NOT NULL,
+    user_id VARCHAR(191) NOT NULL,
+    public_key TEXT NOT NULL,
+    sign_count BIGINT NOT NULL DEFAULT 0
+  )`).catch((error) => {
+    capeTownPasskeySchema = null;
+    throw error;
+  });
+  return capeTownPasskeySchema;
+}
+
+async function capeTownPasskeyBranch() {
+  const { rows: [row] } = await q("SELECT payload FROM records WHERE type = 'branch' AND id = 'b_cpt' AND deleted = false");
+  const branch = typeof row?.payload === "string" ? JSON.parse(row.payload) : row?.payload;
+  return branch && branchPayloadIsEnabled(branch) && Number(branch.emergencyCashierUntil) > Date.now()
+    && /^[a-f0-9-]{36}$/i.test(branch.emergencyCashierGrant || "") && Array.isArray(branch.emergencyCashierIds) ? branch : null;
+}
+
+function capeTownPasskeyRequest(req, res, next) {
+  if (req.get("origin") !== capeTownPasskeyOrigin.origin) return res.status(403).json({ error: "passkey_origin_not_allowed" });
+  const now = Date.now();
+  for (const [key, times] of capeTownPasskeyAttempts) {
+    if (times.at(-1) <= now - 60_000) capeTownPasskeyAttempts.delete(key);
+  }
+  if (bucketRateLimited(capeTownPasskeyAttempts, req.socket?.remoteAddress || "unknown", 1, 120)) {
+    return res.status(429).json({ error: "cape_town_login_rate_limited" });
+  }
+  return next();
+}
+
+function retainCapeTownPasskeyState(map, key, value) {
+  for (const [id, entry] of map) if (entry.expiresAt <= Date.now()) map.delete(id);
+  if (map.size >= 2000) map.delete(map.keys().next().value);
+  map.set(key, value);
+}
+
+function newCapeTownChallenge(options, fields) {
+  const challengeId = crypto.randomUUID();
+  retainCapeTownPasskeyState(capeTownPasskeyChallenges, challengeId, {
+    ...fields, challenge: options.challenge, expiresAt: Date.now() + capeTownPasskeyChallengeMs
+  });
+  return { challengeId, options };
+}
+
+function consumeCapeTownChallenge(challengeId, operation) {
+  const state = capeTownPasskeyChallenges.get(challengeId);
+  capeTownPasskeyChallenges.delete(challengeId);
+  return state?.operation === operation && state.expiresAt > Date.now() ? state : null;
+}
+
+function capeTownCredentialHash(id) {
+  return crypto.createHash("sha256").update(id).digest("hex");
+}
+
+async function capeTownPasskeyEnrollment(req) {
+  const token = String(req.get("x-session-token") || "").trim();
+  const session = await loadUserSession(token, { capeTownCashier: true });
+  if (!session || session.account.kind !== "cashier" || session.account.branchId !== "b_cpt") return null;
+  const proof = capeTownPinEnrollments.get(session.sessionId);
+  const branch = await capeTownPasskeyBranch();
+  if (!proof || proof.expiresAt <= Date.now() || !branch || branch.emergencyCashierGrant !== token.split("_")[1]
+    || !branch.emergencyCashierIds.includes(session.account.id)) return null;
+  return session;
+}
+
+router.post("/cape-town-cashier/passkey/register-options", capeTownPasskeyRequest, async (req, res, next) => {
+  try {
+    const session = await capeTownPasskeyEnrollment(req);
+    if (!session) return res.status(403).json({ error: "passkey_pin_sign_in_required" });
+    await ensureCapeTownPasskeySchema();
+    const { rows } = await q("SELECT credential_id FROM cape_town_cashier_passkeys WHERE user_id = $1", [session.account.id]);
+    const options = await generateRegistrationOptions({
+      rpName: "Cape Town Cashier",
+      rpID: capeTownPasskeyOrigin.hostname,
+      userID: crypto.createHash("sha256").update(session.account.id).digest(),
+      userName: session.account.id,
+      userDisplayName: session.account.name || session.account.id,
+      attestationType: "none",
+      excludeCredentials: rows.map((row) => ({ id: row.credential_id })),
+      authenticatorSelection: { authenticatorAttachment: "platform", residentKey: "required", userVerification: "required" },
+    });
+    res.json(newCapeTownChallenge(options, { operation: "register", sessionId: session.sessionId }));
+  } catch (error) { next(error); }
+});
+
+router.post("/cape-town-cashier/passkey/register", capeTownPasskeyRequest, async (req, res, next) => {
+  try {
+    const session = await capeTownPasskeyEnrollment(req);
+    if (!session) return res.status(403).json({ error: "passkey_pin_sign_in_required" });
+    const state = consumeCapeTownChallenge(req.body?.challengeId, "register");
+    if (!state || state.sessionId !== session.sessionId) return res.status(400).json({ error: "passkey_challenge_expired" });
+    const verification = await verifyRegistrationResponse({
+      response: req.body?.credential, expectedChallenge: state.challenge, expectedOrigin: capeTownPasskeyOrigin.origin,
+      expectedRPID: capeTownPasskeyOrigin.hostname, requireUserVerification: true,
+    }).catch(() => null);
+    if (!verification?.verified) return res.status(400).json({ error: "passkey_verification_failed" });
+    const { credential } = verification.registrationInfo;
+    const hash = capeTownCredentialHash(credential.id);
+    await q(isMySql
+      ? "INSERT INTO cape_town_cashier_passkeys (credential_hash, credential_id, user_id, public_key, sign_count) VALUES ($1,$2,$3,$4,$5) ON DUPLICATE KEY UPDATE credential_hash = credential_hash"
+      : "INSERT INTO cape_town_cashier_passkeys (credential_hash, credential_id, user_id, public_key, sign_count) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (credential_hash) DO NOTHING",
+    [hash, credential.id, session.account.id, Buffer.from(credential.publicKey).toString("base64url"), credential.counter]);
+    const { rows: [saved] } = await q("SELECT user_id FROM cape_town_cashier_passkeys WHERE credential_hash = $1", [hash]);
+    if (saved?.user_id !== session.account.id) return res.status(409).json({ error: "passkey_verification_failed" });
+    capeTownPinEnrollments.delete(session.sessionId);
+    await audit("cashier_passkey_registered", req, session.account.id, {});
+    res.json({ ok: true });
+  } catch (error) { next(error); }
+});
+
+router.post("/cape-town-cashier/passkey/sign-in-options", capeTownPasskeyRequest, async (req, res, next) => {
+  try {
+    const branch = await capeTownPasskeyBranch();
+    if (!branch) return res.status(403).json({ error: "emergency_access_unavailable" });
+    const options = await generateAuthenticationOptions({ rpID: capeTownPasskeyOrigin.hostname, userVerification: "required" });
+    res.json(newCapeTownChallenge(options, { operation: "sign-in", grant: branch.emergencyCashierGrant }));
+  } catch (error) { next(error); }
+});
+
+router.post("/cape-town-cashier/passkey/sign-in", capeTownPasskeyRequest, async (req, res, next) => {
+  const state = consumeCapeTownChallenge(req.body?.challengeId, "sign-in");
+  if (!state) return res.status(400).json({ error: "passkey_challenge_expired" });
+  const credential = req.body?.credential;
+  if (typeof credential?.id !== "string" || !/^[A-Za-z0-9_-]{1,1400}$/.test(credential.id)) {
+    return res.status(401).json({ error: "passkey_verification_failed" });
+  }
+  try {
+    await ensureCapeTownPasskeySchema();
+    const hash = capeTownCredentialHash(credential.id);
+    const { rows: [saved] } = await q("SELECT * FROM cape_town_cashier_passkeys WHERE credential_hash = $1", [hash]);
+    if (!saved) return res.status(401).json({ error: "passkey_verification_failed" });
+    const userHandle = crypto.createHash("sha256").update(saved.user_id).digest("base64url");
+    if (credential.response?.userHandle !== userHandle) return res.status(401).json({ error: "passkey_verification_failed" });
+    const verification = await verifyAuthenticationResponse({
+      response: credential, expectedChallenge: state.challenge, expectedOrigin: capeTownPasskeyOrigin.origin,
+      expectedRPID: capeTownPasskeyOrigin.hostname, requireUserVerification: true,
+      credential: { id: saved.credential_id, publicKey: Buffer.from(saved.public_key, "base64url"), counter: Number(saved.sign_count) }
+    }).catch(() => null);
+    if (!verification?.verified) return res.status(401).json({ error: "passkey_verification_failed" });
+    const branch = await capeTownPasskeyBranch();
+    if (!branch || branch.emergencyCashierGrant !== state.grant || !branch.emergencyCashierIds.includes(saved.user_id)) {
+      return res.status(403).json({ error: "emergency_access_unavailable" });
+    }
+    const { rows: [row] } = await q(`SELECT id, kind, name, email, phone, branch_id, rights, status FROM credentials
+      WHERE id = $1 AND branch_id = 'b_cpt' AND kind = 'cashier' AND status = 'active' AND pin_hash IS NOT NULL`, [saved.user_id]);
+    if (!row) return res.status(403).json({ error: "emergency_access_unavailable" });
+    const updated = await q("UPDATE cape_town_cashier_passkeys SET sign_count = $1 WHERE credential_hash = $2 AND sign_count = $3",
+      [verification.authenticationInfo.newCounter, hash, saved.sign_count]);
+    if (updated.rowCount !== 1) return res.status(401).json({ error: "passkey_verification_failed" });
+    const account = publicAccount(row);
+    const session = await issueSession(req, account, null, state.grant);
+    res.json({ account, sessionToken: session.token });
+  } catch (error) { next(error); }
+});
+
 router.post("/cape-town-cashier/login", async (req, res, next) => {
   const { identifier, pin } = req.body || {};
   if (typeof identifier !== "string" || !identifier.trim() || identifier.length > 120 || typeof pin !== "string" || !/^\d{4}$/.test(pin)) {
@@ -1596,12 +1764,8 @@ router.post("/cape-town-cashier/login", async (req, res, next) => {
   }
   try {
     await ensureAuthSchema();
-    const { rows: [branchRow] } = await q("SELECT payload FROM records WHERE type = 'branch' AND id = 'b_cpt' AND deleted = false");
-    const branch = typeof branchRow?.payload === "string" ? JSON.parse(branchRow.payload) : branchRow?.payload;
-    if (!branch || !branchPayloadIsEnabled(branch) || !(Number(branch.emergencyCashierUntil) > Date.now())
-      || !/^[a-f0-9-]{36}$/i.test(branch.emergencyCashierGrant || "") || !Array.isArray(branch.emergencyCashierIds)) {
-      return res.status(403).json({ error: "emergency_access_unavailable" });
-    }
+    const branch = await capeTownPasskeyBranch();
+    if (!branch) return res.status(403).json({ error: "emergency_access_unavailable" });
     const { rows } = await q(`SELECT id, kind, name, email, phone, branch_id, rights, status, pin_hash
       FROM credentials WHERE branch_id = 'b_cpt' AND kind = 'cashier' AND status = 'active' AND pin_hash IS NOT NULL`);
     const matches = rows.filter((row) => matchesCredentialIdentifier(row, identifier) && branch.emergencyCashierIds.includes(row.id));
@@ -1615,6 +1779,7 @@ router.post("/cape-town-cashier/login", async (req, res, next) => {
     capeTownLoginAccountBuckets.delete(row.id);
     const account = publicAccount(row);
     const session = await issueSession(req, account, null, branch.emergencyCashierGrant);
+    retainCapeTownPasskeyState(capeTownPinEnrollments, session.id, { expiresAt: Date.now() + capeTownPasskeyEnrollmentMs });
     return res.json({ account, sessionToken: session.token });
   } catch (error) { next(error); }
 });

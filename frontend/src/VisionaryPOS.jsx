@@ -1430,7 +1430,9 @@ function sessionAuthHeaders(base = {}, tokenOverride = "") {
 }
 async function authApi(path, body, options = {}) {
   const cfg = syncConfig();
-  const headers = options.session
+  const headers = options.sessionToken
+    ? { "Content-Type": "application/json", "X-Session-Token": options.sessionToken }
+    : options.session
     ? sessionAuthHeaders({ "Content-Type": "application/json" })
     : options.device
       ? await deviceAuthHeaders(body?.branchId || null, { "Content-Type": "application/json" })
@@ -6220,7 +6222,7 @@ body{overscroll-behavior:none}
 @media(max-width:680px){
   .cape-register{grid-template-columns:minmax(0,1fr);gap:8px}
   .cape-register-content{padding:10px}
-  .cape-register-head > .cape-register-actions{display:grid;grid-template-columns:minmax(0,1.5fr) repeat(2,minmax(0,1fr));gap:4px;width:100%}
+  .cape-register-head > .cape-register-actions{display:grid;grid-template-columns:repeat(auto-fit,minmax(68px,1fr));gap:4px;width:100%}
   .cape-register-head > .cape-register-actions .btn{width:100%;min-width:0;min-height:44px;height:auto;padding:4px;font-size:12px;white-space:normal;line-height:1.2;text-align:center}
   .cape-register-head > .cape-register-actions .btn svg{display:none}
   .cape-service h2{font-size:14px;margin-bottom:5px}
@@ -6265,6 +6267,7 @@ body{overscroll-behavior:none}
   .cape-pin input:focus{outline:2px solid #f0c487;outline-offset:2px}
 }
 .cape-login-form .btn{min-height:50px;justify-content:center;background:linear-gradient(110deg,#f5d9a4,#dca65e);color:#251709;font-weight:800}
+.cape-login-form .cape-passkey-signin{background:transparent;color:#f5d9a4;border:1px solid #a88861}
 .cape-login-form .btn:focus-visible{outline:2px solid #fff2d3;outline-offset:3px}
 .cape-login-form [role=alert]{color:#ffc0b9;margin:0}
 @media(max-width:720px){.vpos.cape-login{grid-template-columns:1fr;align-content:start}.cape-login-brand{min-height:0}.cape-login-mark{width:min(100%,420px)}.cape-login-stage{padding:0 16px max(22px,env(safe-area-inset-bottom));background:none}}
@@ -7767,6 +7770,8 @@ function updateCapeCashierSession(key, value) {
 
 function EmergencyCashier() {
   const [loginPin, setLoginPin] = useState("");
+  const [passkeyEnrollment, setPasskeyEnrollment] = useState(false);
+  const passkeySupported = window.isSecureContext && typeof window.PublicKeyCredential === "function";
   const [mpesaOpen, setMpesaOpen] = useState(false);
   const [newMpesa, setNewMpesa] = useState([]);
   const allocatedAlertIds = useRef(new Set());
@@ -7974,6 +7979,7 @@ function EmergencyCashier() {
       savedSession.current = null;
       setToken("");
       setAccount(null);
+      setPasskeyEnrollment(false);
       setCatalog(null);
       setPending(null);
       setReceipt(null);
@@ -8058,8 +8064,51 @@ function EmergencyCashier() {
       if (!login.sessionToken || login.account?.kind !== "cashier") throw new Error("insufficient_role");
       await installSession({ account: login.account, sessionToken: login.sessionToken });
       setLoginPin("");
+      setPasskeyEnrollment(passkeySupported);
     } catch (error) { setMessage(describe(error)); }
     finally { requestInFlight.current = false; setBusy(false); }
+  };
+  const usePasskey = async (register = false) => {
+    if (requestInFlight.current || !passkeySupported) return;
+    requestInFlight.current = true;
+    setBusy(true);
+    setMessage("");
+    try {
+      const path = "/api/auth/cape-town-cashier/passkey/";
+      const mode = register ? "register" : "sign-in";
+      const auth = register ? { sessionToken: token } : {};
+      const [{ startRegistration, startAuthentication }, { challengeId, options }] = await Promise.all([
+        import("@simplewebauthn/browser"),
+        authApi(path + mode + "-options", {}, auth),
+      ]);
+      const credential = register ? await startRegistration({ optionsJSON: options })
+        : await startAuthentication({ optionsJSON: options });
+      if (register && savedSession.current?.sessionToken !== token) return;
+      const result = await authApi(path + mode, { challengeId, credential }, auth);
+      if (register) {
+        if (savedSession.current?.sessionToken !== token) return;
+        setPasskeyEnrollment(false);
+        setMessage("Passkey added. You can use it the next time you sign in.");
+      } else {
+        if (!result.sessionToken || result.account?.kind !== "cashier") throw new Error("insufficient_role");
+        await installSession({ account: result.account, sessionToken: result.sessionToken });
+        setLoginPin("");
+      }
+    } catch (error) {
+      if (error.message === "passkey_pin_sign_in_required") {
+        setPasskeyEnrollment(false);
+        setMessage("Sign in again with your PIN to add a passkey.");
+      } else if (error.name === "NotAllowedError" || error.name === "AbortError" || error.code === "ERROR_CEREMONY_ABORTED") {
+        setMessage("Passkey request cancelled or unavailable. You can still sign in with your PIN.");
+      } else {
+        setMessage(error.message === "emergency_access_unavailable" ? describe(error)
+          : register ? "Could not add a passkey. Try again or keep using your PIN."
+          : "Could not sign in with a passkey. Try again or use your employee number and PIN.");
+      }
+    } finally {
+      requestInFlight.current = false;
+      setBusy(false);
+    }
   };
   const add = (product) => {
     if (!service || !price(product) || Number(cart[product.id] || 0) >= product.stockQty) return false;
@@ -8157,6 +8206,9 @@ function EmergencyCashier() {
           </span></label>
           {message && <p role="alert">{message}</p>}
           <button className="btn" disabled={busy}><ShieldCheck aria-hidden="true" size={19} />{busy ? "Signing in…" : "Sign in with PIN"}</button>
+          {passkeySupported && <button type="button" className="btn cape-passkey-signin" disabled={busy} onClick={() => void usePasskey()}>
+            <KeyRound size={19} aria-hidden="true" /> Sign in with a passkey
+          </button>}
         </form>
       </section>
     </div>
@@ -8175,6 +8227,9 @@ function EmergencyCashier() {
           setNewMpesa([]);
         }}>M-Pesa receipts {newMpesa.length > 0 && <span className="cape-mpesa-badge">{newMpesa.length} new</span>}</button>
         {!pending && <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => loadCatalog().then(() => setMessage("")).catch((error) => setMessage(describe(error)))}><RefreshCw /> Refresh stock</button>}
+        {passkeyEnrollment && <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => void usePasskey(true)}>
+          <KeyRound aria-hidden="true" /> Add passkey
+        </button>}
         <button type="button" className="btn btn-ghost" disabled={busy} onClick={signOut}><LogOut /> Sign out</button>
         </div>
       </header>
