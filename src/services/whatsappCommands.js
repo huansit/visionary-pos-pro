@@ -197,7 +197,7 @@ const commands = [
   { name: "outstanding_invoices", pattern: /^(outstanding invoices|pending invoices|view pending invoices)$/i, minRole: "SUPERVISOR", run: () => reportPendingInvoices() },
   { name: "expense_summary", pattern: /^(expense summary|daily expenses|view daily expenses)$/i, minRole: "SUPERVISOR", run: () => reportExpenses({ days: 1 }) },
   { name: "low_stock", pattern: /^(low stock|low stock products|view low stock products)$/i, minRole: "SUPERVISOR", run: () => reportLowStock() },
-  { name: "inventory_status", pattern: /^(inventory status|view inventory status)$/i, minRole: "SUPERVISOR", run: () => reportInventoryStatus() },
+  { name: "inventory_status", pattern: /^(inventory|inventory status|view inventory status)$/i, minRole: "SUPERVISOR", run: () => reportInventoryStatus() },
   { name: "branch_summary", pattern: /^branch summary$/i, minRole: "ADMIN", run: () => reportBranchSummary() },
   { name: "cashier_performance", pattern: /^(cashier performance|cashier activity|view cashier activity)$/i, minRole: "SUPERVISOR", run: () => reportCashierPerformance() },
   { name: "search_product", pattern: /^search product\s+(.+)$/i, minRole: "ADMIN", run: ([, term]) => searchProducts(term) },
@@ -218,7 +218,7 @@ function helpText() {
     "- Monthly sales",
     "- Outstanding invoices",
     "- Low stock",
-    "- Inventory status",
+    "- Inventory (Cape Town stock summary)",
     "- Branch summary",
     "- Search product <name>",
     "- Search customer <name>",
@@ -232,7 +232,7 @@ function helpText() {
 }
 
 async function runPendingConfirmation(actor, phone, text, req) {
-  const match = String(text || "").trim().match(/^(confirm|yes)$/i);
+  const match = String(text || "").trim().replace(/^[•*-]\s+/, "").match(/^(confirm|yes)$/i);
   if (!match) return null;
   const pending = pendingConfirmations.get(normalizePhone(phone));
   if (!pending || pending.expiresAt < Date.now()) {
@@ -285,7 +285,18 @@ export async function processWhatsAppCommand({ from, text, req }) {
       await auditWhatsApp("whatsapp_command_confirmation_required", { userId: actor.id, phone, command: commandText, status: "pending", detail: { commandName: command.name, role: actor.role }, req });
       return `Please confirm ${commandText}. Reply CONFIRM.\nThis confirmation expires in 5 minutes.`;
     }
-    const result = await command.run(match, actor);
+    let result;
+    try {
+      result = await command.run(match, actor);
+    } catch (error) {
+      if (command.name !== "inventory_status") throw error;
+      console.error("WhatsApp inventory status failed:", error);
+      await auditWhatsApp("whatsapp_command_completed", {
+        userId: actor.id, phone, command: commandText, status: "failed",
+        detail: { commandName: command.name, role: actor.role }, req,
+      });
+      return "Cape Town inventory is temporarily unavailable. Try Inventory status again.";
+    }
     await auditWhatsApp("whatsapp_command_completed", { userId: actor.id, phone, command: commandText, status: "ok", detail: { commandName: command.name, role: actor.role }, req });
     return result;
   }

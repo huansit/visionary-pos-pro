@@ -1,5 +1,5 @@
 import { loadCapeTownDailyInvoiceAudit } from "./capeTownDailyInvoiceAudit.js";
-import { q } from "../db.js";
+import { isMySql, q } from "../db.js";
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -164,15 +164,29 @@ export async function reportBranchSummary() {
 }
 
 export async function reportInventoryStatus() {
-  const snapshot = await loadSnapshot();
+  const branchFields = isMySql
+    ? ["JSON_UNQUOTE(JSON_EXTRACT(payload, '$.branchId'))", "JSON_UNQUOTE(JSON_EXTRACT(payload, '$.branch_id'))"]
+    : ["payload->>'branchId'", "payload->>'branch_id'"];
+  const [catalog, movements] = await Promise.all([
+    q("SELECT id, payload FROM records WHERE type = 'product' AND deleted = false"),
+    q("SELECT payload FROM events WHERE type = 'stockMovement' AND (" +
+      ["branch_id", ...branchFields].map((field) => field + " = $1").join(" OR ") + ")", ["b_cpt"]),
+  ]);
   const stock = new Map();
-  snapshot.stockMovements.forEach((mv) => stock.set(mv.productId, (stock.get(mv.productId) || 0) + n(mv.qty ?? mv.quantity)));
-  const products = snapshot.products.map((p) => ({ ...p, onHand: stock.get(p.id) || 0 }));
+  for (const row of movements.rows) {
+    const move = payload(row);
+    const id = move.productId || move.product_id;
+    stock.set(id, (stock.get(id) || 0) + n(move.qty ?? move.quantity ?? move.delta));
+  }
+  const products = catalog.rows.filter((row) => {
+    const product = payload(row);
+    return product.active !== false && !["disabled", "inactive", "deleted"].includes(String(product.status).toLowerCase());
+  }).map((row) => ({ ...payload(row), onHand: stock.get(row.id) || 0 }));
   const total = products.length;
   const inStock = products.filter((p) => p.onHand > 0).length;
   const out = products.filter((p) => p.onHand <= 0).length;
   const low = products.filter((p) => p.onHand > 0 && p.onHand <= n(p.reorderLevel ?? p.reorder_level ?? 4)).length;
-  return ["Inventory status", `Products: ${total}`, `In stock: ${inStock}`, `Low stock: ${low}`, `Out of stock: ${out}`].join("\n");
+  return ["Cape Town inventory status", `Products: ${total}`, `In stock: ${inStock}`, `Low stock: ${low}`, `Out of stock: ${out}`].join("\n");
 }
 
 export async function reportCashierPerformance() {
