@@ -9,10 +9,34 @@
   height: 42px;
   border-radius: 10px;
 }
-.supervisor-login-logo {
-  width: 112px;
-  height: 112px;
-  border-radius: 20px;
+.authstage:has(.supervisor-login) {
+  align-items: safe center;
+  background: #080809;
+}
+.supervisor-login {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(320px, 2fr);
+  align-items: center;
+  gap: clamp(18px, 4vw, 64px);
+  width: min(100%, 1440px);
+}
+.supervisor-login-brand,
+.supervisor-login-form {
+  display: grid;
+  justify-items: center;
+  min-width: 0;
+}
+.supervisor-login-form > * {
+  max-width: 520px;
+}
+@media (max-width: 720px) {
+  .supervisor-login {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+  .supervisor-login-brand .cape-login-mark {
+    width: min(100%, 360px, 43dvh);
+  }
 }
 .supervisor-workspace {
   max-width: 1440px;

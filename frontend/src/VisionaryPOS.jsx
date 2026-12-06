@@ -9453,9 +9453,17 @@ function AuthHexLogo() {
   );
 }
 function AuthShellV3({ children, supervisor = false }) {
+  if (supervisor) {
+    return <div className="supervisor-login">
+      <div className="supervisor-login-brand">
+        <img className="cape-login-mark" src="/cape-town-lounge.png" alt="Cape Town Lounge" />
+      </div>
+      <div className="supervisor-login-form">{children}</div>
+    </div>;
+  }
   return (
     <div className="authwrap">
-      <div className="authlogo">{supervisor ? <img className="supervisor-login-logo" src="/cape-town-lounge.png" alt="Cape Town Lounge" /> : <><AuthHexLogo /><div className="authwm">visionary<b>pos</b></div></>}</div>
+      <div className="authlogo"><AuthHexLogo /><div className="authwm">visionary<b>pos</b></div></div>
       {children}
     </div>
   );
@@ -11129,11 +11137,12 @@ function InsightsTab({ data, online }) {
   );
 }
 const SUPERVISOR_SECTIONS = [
+  { id: "invoices", label: "Invoice clearing", icon: Receipt, right: "invoices" },
+  { id: "audit", label: "Reconciliation audit", icon: ClipboardCheck },
   { id: "stock", label: "Stock counts", icon: Boxes, right: "stock" },
   { id: "externalLoans", label: "External loans", icon: ClipboardCheck, right: "stock" },
-  { id: "invoices", label: "Invoice clearing", icon: Receipt, right: "invoices" },
+  { id: "mpesa", label: "M-Pesa settlement", icon: Smartphone, right: "invoices" },
   { id: "close", label: "End of day", icon: Clock3, right: "invoices" },
-  { id: "audit", label: "Reconciliation audit", icon: ClipboardCheck },
 ];
 
 function SupervisorWorkspace({ data, update, branch, user, onSyncNow, online, syncing, syncLabel, environmentMode }) {
@@ -11146,7 +11155,7 @@ function SupervisorWorkspace({ data, update, branch, user, onSyncNow, online, sy
   useLayoutEffect(() => {
     const shell = rootRef.current?.closest(".content");
     const className = active === "invoices" || active === "close" ? "invoice-page-active"
-      : active === "audit" ? "mpesa-page-active" : "";
+      : active === "audit" || active === "mpesa" ? "mpesa-page-active" : "";
     if (!shell || !className) return;
     shell.classList.add(className);
     return () => shell.classList.remove(className);
@@ -11177,6 +11186,7 @@ function SupervisorWorkspace({ data, update, branch, user, onSyncNow, online, sy
         : <ExternalStockLoansTab data={data} update={update} branch={branch} actor={user} lockBranch />)}
       {invoiceWorkspace && <InvoicesTab data={data} update={update} branch={branch} user={user}
         initialFilter="open" environmentMode={environmentMode} focusedView={active === "close" ? "closes" : "invoices"} />}
+      {active === "mpesa" && <MpesaTransactionsTab data={data} branch={branch} onClearInvoice={() => setSelection("invoices")} />}
       {active === "audit" && <MpesaInvoiceAuditTab data={data} branch={branch} lockBranch />}
     </div>
   </main>;
@@ -23318,7 +23328,7 @@ function GlovoOrdersTab({ data, update }) {
   );
 }
 
-function MpesaTransactionsTab({ data, branch, onNavigate, allowAllBranches = false, canClassifyFunding = false, canWhitelistCrossBranch = false, canFundWallet = false }) {
+function MpesaTransactionsTab({ data, branch, onNavigate, onClearInvoice, allowAllBranches = false, canClassifyFunding = false, canWhitelistCrossBranch = false, canFundWallet = false }) {
   const pageSize = 50;
   const timeZone = normalizeBusinessTimeZone(data?.settings?.timeZone);
   const [branchScope, setBranchScope] = useState(() => branch?.id || data?.branches?.[0]?.id || "");
@@ -23603,8 +23613,8 @@ function MpesaTransactionsTab({ data, branch, onNavigate, allowAllBranches = fal
   };
   return (
     <div className="mpesa-ledger-page">
-      <PageHead title="M-Pesa Transactions" sub={`Verified Kopo Kopo payments - ${selectedBranchName}`}
-        right={<div className="mpesa-page-actions"><span className="mpesa-live">Live</span><button type="button" aria-pressed={businessDayFilterActive} className={businessDayFilterActive ? "btn sm btn-primary" : "btn sm"} onClick={applyBusinessDayFilter}><Clock3 /> Business day</button><button type="button" aria-pressed={todayFilterActive} className={todayFilterActive ? "btn sm btn-primary" : "btn sm"} onClick={applyTodayFilter}><CalendarDays /> Today</button><button type="button" className="btn sm" disabled={ledger.loading || ledger.refreshing} onClick={() => setRefreshNonce((value) => value + 1)}><RefreshCw className={ledger.refreshing ? "spin" : ""} /> Refresh</button></div>} />
+      <PageHead title={onClearInvoice ? "M-Pesa settlement" : "M-Pesa Transactions"} sub={`Verified Kopo Kopo payments - ${selectedBranchName}`}
+        right={<div className="mpesa-page-actions">{onClearInvoice && <button type="button" className="btn sm btn-primary" onClick={onClearInvoice}><Receipt /> Clear invoice</button>}<span className="mpesa-live">Live</span><button type="button" aria-pressed={businessDayFilterActive} className={businessDayFilterActive ? "btn sm btn-primary" : "btn sm"} onClick={applyBusinessDayFilter}><Clock3 /> Business day</button><button type="button" aria-pressed={todayFilterActive} className={todayFilterActive ? "btn sm btn-primary" : "btn sm"} onClick={applyTodayFilter}><CalendarDays /> Today</button><button type="button" className="btn sm" disabled={ledger.loading || ledger.refreshing} onClick={() => setRefreshNonce((value) => value + 1)}><RefreshCw className={ledger.refreshing ? "spin" : ""} /> Refresh</button></div>} />
       <WorkspaceQuickNav label="Finance" onNavigate={onNavigate} items={[
         { id: "invoices", label: "Clear invoice", icon: FileText },
         { id: "payments", label: "Cashier debt", icon: CreditCard },
