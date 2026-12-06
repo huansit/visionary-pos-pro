@@ -19,6 +19,14 @@
   margin-inline: auto;
   min-width: 0;
 }
+.supervisor-sync {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: .65rem;
+  margin-bottom: .5rem;
+  font-size: .85rem;
+}
 .supervisor-nav {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));

@@ -9250,13 +9250,17 @@ function VisionPOSWorkspace({ supervisor = false }) {
           realtimeConnectedRef.current = true;
           scheduleSync();
         });
-        source.addEventListener("sync", scheduleSync);
-        source.addEventListener("kopokopo", (event) => {
+        const notifyViews = (event) => {
           try {
             const detail = JSON.parse(event.data || "{}");
             window.dispatchEvent(new CustomEvent("visionpos:realtime", { detail }));
           } catch (_) {}
+        };
+        source.addEventListener("sync", (event) => {
+          scheduleSync();
+          notifyViews(event);
         });
+        source.addEventListener("kopokopo", notifyViews);
         source.onerror = () => {
           realtimeConnectedRef.current = false;
           try { source?.close(); } catch (_) {}
@@ -9275,7 +9279,7 @@ function VisionPOSWorkspace({ supervisor = false }) {
       clearTimeout(syncTimer);
       try { source?.close(); } catch (_) {}
     };
-  }, [!!data, view, session?.branchId, adminBranchId]); // eslint-disable-line
+  }, [!!data, view, session?.sessionToken, session?.branchId, adminBranchId]); // eslint-disable-line
   useEffect(() => {
     if (!data || didInitialSync.current) return;
     didInitialSync.current = true;
@@ -9403,7 +9407,7 @@ function VisionPOSWorkspace({ supervisor = false }) {
           {view === "admin" && (restoringWorkspace
             ? <CloudDataRecovery title="Loading current workspace" message="Your latest cloud workspace is being verified before opening." loading={syncing || !syncError} syncError={syncing ? "" : syncError} onSync={() => recoverCloudData({ workspace: true })} onSignOut={signOutSession} />
             : adminBranch && supervisor && canOpenSupervisorWorkspace(session)
-            ? <SupervisorWorkspace data={data} update={update} branch={adminBranch} user={session} onSyncNow={runSync} environmentMode={activeEnvironmentMode} />
+            ? <SupervisorWorkspace data={data} update={update} branch={adminBranch} user={session} onSyncNow={runSync} online={online} syncing={syncing} syncLabel={syncLabel} environmentMode={activeEnvironmentMode} />
             : adminBranch && !supervisor
             ? <AdminWorkspace data={data} update={update} branch={adminBranch} user={session ? session.name : "VISIONPOS Admin"} role={session ? session.role : "Admin"} rights={session ? (session.rights || []) : null} sessionToken={session?.sessionToken || ""} online={online} onSyncNow={runSync} onSyncAll={syncAllCloudSessions} onCleanReset={cleanReset} maintenance={maintenance} onRefreshMaintenance={refreshMaintenance} onRunMaintenance={runMaintenance} environment={environmentInfo} onRefreshEnvironment={() => refreshEnvironment({ session: true })} deviceTheme={deviceTheme} onDeviceThemeChange={selectDeviceTheme} />
             : <CloudDataRecovery title="Restoring admin workspace" message="Your workspace will open after the latest cloud data is verified." syncError={syncError} onSync={() => recoverCloudData({ workspace: true })} onSignOut={signOutSession} />)}
@@ -11132,7 +11136,7 @@ const SUPERVISOR_SECTIONS = [
   { id: "audit", label: "Reconciliation audit", icon: ClipboardCheck },
 ];
 
-function SupervisorWorkspace({ data, update, branch, user, onSyncNow, environmentMode }) {
+function SupervisorWorkspace({ data, update, branch, user, onSyncNow, online, syncing, syncLabel, environmentMode }) {
   const [selection, setSelection] = useState("");
   const rootRef = useRef(null);
   const role = String(user.role).toLowerCase();
@@ -11150,6 +11154,13 @@ function SupervisorWorkspace({ data, update, branch, user, onSyncNow, environmen
 
   const invoiceWorkspace = active === "invoices" || active === "close";
   return <main className="supervisor-workspace" ref={rootRef}>
+    <div className="supervisor-sync">
+      <span role="status">{syncLabel}</span>
+      <button type="button" className="btn sm btn-ghost" disabled={!online || syncing}
+        onClick={() => onSyncNow({ force: true, source: "resume" })}>
+        <RefreshCw aria-hidden="true" /> Sync now
+      </button>
+    </div>
     <nav className="supervisor-nav" aria-label="Supervisor workspaces">
       {sections.map(({ id, label, icon: Icon }) =>
         <button key={id} type="button" aria-current={active === id ? "page" : undefined} onClick={() => setSelection(id)}>
@@ -23801,7 +23812,7 @@ function MpesaInvoiceAuditTab({ data, branch, onNavigate, lockBranch = false }) 
     };
     const onRealtime = (event) => {
       const types = Array.isArray(event.detail?.types) ? event.detail.types : [];
-      if (types.some((type) => ["kopokopoTransaction", "kopokopoAllocation", "kopokopoOffset", "invoice", "payment"].includes(type))) refresh();
+      if (types.some((type) => ["kopokopoTransaction", "kopokopoAllocation", "kopokopoOffset", "invoice", "payment", "paymentRelease", "invoiceSettlement", "invoiceVoidDecision", "endOfDay"].includes(type))) refresh();
     };
     window.addEventListener("visionpos:realtime", onRealtime);
     return () => window.removeEventListener("visionpos:realtime", onRealtime);

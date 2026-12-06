@@ -3625,9 +3625,14 @@ function visibleSyncRows(req, rows = []) {
     .filter((event) => !["cashierJointDebt", "cashierJointDebtReview", "cashierJointDebtPayment"].includes(event.type)
       || !req.deviceBranchId
       || event.branchId === req.deviceBranchId)
-    .filter((event) => !branchScopeId
-      || event.branchId === branchScopeId
-      || (!event.branchId && branchScopedSharedRecordTypes.has(event.type)))
+    .filter((event) => {
+      if (!branchScopeId) return true;
+      // A branch record describes its own ID. Older management clients stored
+      // the selected branch in branch_id even when editing another branch.
+      if (event.type === "branch" && req.syncBranchId) return event.id === branchScopeId;
+      return event.branchId === branchScopeId
+        || (!event.branchId && branchScopedSharedRecordTypes.has(event.type));
+    })
     // Older supervisor clients stored their close as `day_closed`. The
     // admin UI consumes the canonical `endOfDay` stream type, so normalize
     // historical rows on read instead of leaving them invisible forever.

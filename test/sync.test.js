@@ -1003,9 +1003,37 @@ test("1ae. a branch-bound manager cannot sync another branch's records", async (
     .expect((res) => {
       for (const item of res.body.events) {
         const sharedRecord = !item.branchId && ["product", "expenseCategory"].includes(item.type);
-        assert.ok(item.branchId === "b_cpt" || sharedRecord, JSON.stringify(item));
+        assert.ok(item.branchId === "b_cpt" || (item.type === "branch" && item.id === "b_cpt") || sharedRecord);
       }
     });
+
+  const { rows: [original] } = await pool.query("SELECT branch_id FROM records WHERE type = 'branch' AND id = 'b_cpt'");
+  const ts = Date.now();
+  if (!original) {
+    await pool.query(
+      "INSERT INTO records (id, type, branch_id, updated_at, server_ts, payload) VALUES ('b_cpt', 'branch', 'b_sip', $1, $1, $2)",
+      [ts, { name: "Cape Town" }]
+    );
+  } else {
+    await pool.query("UPDATE records SET branch_id = 'b_sip' WHERE type = 'branch' AND id = 'b_cpt'");
+  }
+  try {
+    await pool.query(
+      "INSERT INTO records (id, type, branch_id, updated_at, server_ts, payload) VALUES ('manager-scope-other-branch', 'branch', 'b_cpt', $1, $1, $2)",
+      [ts, { name: "Other branch" }]
+    );
+    await request(app).get("/api/sync/snapshot").set("X-Session-Token", managerToken).expect(200)
+      .expect(({ body }) => {
+        assert.deepEqual(body.events.filter(({ type }) => type === "branch").map(({ id }) => id), ["b_cpt"]);
+      });
+  } finally {
+    await pool.query("DELETE FROM records WHERE type = 'branch' AND id = 'manager-scope-other-branch'");
+    if (original) {
+      await pool.query("UPDATE records SET branch_id = $1 WHERE type = 'branch' AND id = 'b_cpt'", [original.branch_id]);
+    } else {
+      await pool.query("DELETE FROM records WHERE type = 'branch' AND id = 'b_cpt'");
+    }
+  }
 });
 
 test("5. two devices sync a complete transaction sale across invoice, payment, and stock movement", async () => {
