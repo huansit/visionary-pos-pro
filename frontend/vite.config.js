@@ -36,6 +36,7 @@ export default defineConfig({
       input: {
         main: path.resolve("index.html"),
         admin: path.resolve("admin/index.html"),
+        capeTownSupervisor: path.resolve("cape-town-supervisor/index.html"),
         capeTownCashier: path.resolve("cape-town-cashier/index.html"),
         boltFoodSipcity: path.resolve("bolt-food-sipcity.html"),
       },

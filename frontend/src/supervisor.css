@@ -1,0 +1,64 @@
+.supervisor-brand {
+  display: flex;
+  align-items: center;
+  gap: .65rem;
+  min-width: 0;
+}
+.supervisor-brand img {
+  width: 42px;
+  height: 42px;
+  border-radius: 10px;
+}
+.supervisor-login-logo {
+  width: 112px;
+  height: 112px;
+  border-radius: 20px;
+}
+.supervisor-workspace {
+  max-width: 1440px;
+  margin-inline: auto;
+  min-width: 0;
+}
+.supervisor-nav {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: .5rem;
+  margin-bottom: 1rem;
+}
+.supervisor-nav button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: .5rem;
+  min-height: 48px;
+  padding: .5rem;
+  border: 1px solid var(--line, #cbd5e1);
+  border-radius: 10px;
+  background: var(--panel, #fff);
+  color: var(--ink, #182536);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+.supervisor-nav button[aria-current="page"] {
+  color: #fff;
+  background: #25483f;
+  border-color: #25483f;
+}
+.supervisor-nav button:focus-visible {
+  outline: 2px solid #a66b18;
+  outline-offset: 2px;
+}
+.supervisor-nav svg {
+  flex: 0 0 17px;
+  width: 17px;
+  height: 17px;
+}
+@media (max-width: 560px) {
+  .supervisor-nav {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .supervisor-brand strong {
+    font-size: .85rem;
+  }
+}

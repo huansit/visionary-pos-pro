@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, minimum-scale=0.5, maximum-scale=5.0, user-scalable=yes, viewport-fit=cover" />
+    <meta name="theme-color" content="#111827" />
+    <meta name="application-name" content="Cape Town Supervisor" />
+    <meta name="description" content="Cape Town Lounge supervisor workspace." />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Cape Town Supervisor" />
+    <meta name="format-detection" content="telephone=no" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/icons/cape-town-cashier-192.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/icons/cape-town-cashier-180.png" />
+    <title>Cape Town Supervisor</title>
+    <script>
+      window.VISIONARY_SYNC_CONFIG = {
+        apiBaseUrl: window.location.origin,
+        deviceToken: localStorage.getItem("visionary:sync:deviceToken") || ""
+      };
+      localStorage.setItem("visionary:sync:apiBaseUrl", window.VISIONARY_SYNC_CONFIG.apiBaseUrl);
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
+</html>

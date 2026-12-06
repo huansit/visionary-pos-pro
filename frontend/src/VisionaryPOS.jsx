@@ -7747,9 +7747,9 @@ function EnvironmentBadge({ mode, compact }) {
 /* ================================================================== */
 /*  App                                                               */
 /* ================================================================== */
-export default function VisionPOS({ capeTownCashier = false }) {
+export default function VisionPOS({ capeTownCashier = false, supervisor = false }) {
   return capeTownCashier
-    ? <EmergencyCashier /> : <VisionPOSWorkspace />;
+    ? <EmergencyCashier /> : <VisionPOSWorkspace supervisor={supervisor} />;
 }
 
 const CAPE_CASHIER_SESSION_KEY = "visionpos:cape-town-cashier-session";
@@ -8676,7 +8676,12 @@ function CapeTownMpesaReceipts({ token, businessDays, dayClosedAt, lastAllocated
   </section>;
 }
 
-function VisionPOSWorkspace() {
+function canOpenSupervisorWorkspace(account) {
+  return ["owner", "admin", "manager", "supervisor"].includes(String(account?.role || "").toLowerCase())
+    && account?.kind !== "cashier";
+}
+
+function VisionPOSWorkspace({ supervisor = false }) {
   const [data, setData] = useState(null);
   const dataRef = useRef(null);
   const [adminBranchId, setAdminBranchId] = useState(loadDeviceAdminBranchId);
@@ -8739,7 +8744,7 @@ function VisionPOSWorkspace() {
       environmentPublic().catch(() => null),
       loadSessionState(),
     ]);
-    setTerminalLoginAvailable(hasRegisteredTerminal);
+    setTerminalLoginAvailable(!supervisor && hasRegisteredTerminal);
     if (env) setEnvironmentInfo(env);
     const resetToken = (() => { try { return new URLSearchParams(window.location.search).get("resetToken") || ""; } catch (_) { return ""; } })();
     let savedSession = storedSession;
@@ -8764,8 +8769,8 @@ function VisionPOSWorkspace() {
     if (savedSession?.sessionToken) {
       try {
         const active = await cloudSession(savedSession.sessionToken);
-        const restored = accountToSession(active.account, loaded.settings.activeBranchId);
-        if (restored?.status === "active") {
+        const restored = accountToSession(active.account, supervisor ? "" : loaded.settings.activeBranchId);
+        if (restored?.status === "active" && (!supervisor || canOpenSupervisorWorkspace(restored))) {
           if (restored.kind === "cashier" && !hasRegisteredTerminal) {
             await clearSessionState();
             setView("adminLogin");
@@ -9334,7 +9339,7 @@ function VisionPOSWorkspace() {
   if (view === "pin" || view === "adminLogin") {
     return (<div className={"vpos auth-root" + themeCls}><style>{css}</style><div className="authstage">
       {view === "pin" && terminalLoginAvailable && <PinScreen employees={data.employees} branchId={data.settings.activeBranchId} onAdmin={() => setView("adminLogin")} onSuccess={(e) => signInSession("register", e)} />}
-      {(view === "adminLogin" || (view === "pin" && !terminalLoginAvailable)) && <AdminLogin onBack={terminalLoginAvailable ? () => setView("pin") : null} onSignedIn={(emp) => {
+      {(view === "adminLogin" || (view === "pin" && !terminalLoginAvailable)) && <AdminLogin supervisor={supervisor} onBack={terminalLoginAvailable ? () => setView("pin") : null} onSignedIn={(emp) => {
         setRestoringWorkspace(true);
         signInSession("admin", emp || null);
         if (emp?.branchId) selectAdminBranch(emp.branchId);
@@ -9345,17 +9350,20 @@ function VisionPOSWorkspace() {
     </div></div>);
   }
   const branches = Array.isArray(data.branches) ? data.branches : [];
-  const adminBranch = branches.find((b) => b.id === adminBranchId)
-    || branches.find((b) => b.id === session?.branchId)
-    || branches.find((b) => b.id === data.settings.activeBranchId)
-    || branches[0]
+  const supervisorBranchId = supervisor && ["supervisor", "manager"].includes(String(session?.role || "").toLowerCase())
+    ? session.branchId : "";
+  const selectableBranches = supervisorBranchId ? branches.filter((b) => b.id === supervisorBranchId) : branches;
+  const adminBranch = selectableBranches.find((b) => b.id === adminBranchId)
+    || selectableBranches.find((b) => b.id === session?.branchId)
+    || selectableBranches.find((b) => b.id === data.settings.activeBranchId)
+    || selectableBranches[0]
     || null;
   const cashierBranch = session ? (branches.find((b) => b.id === session.branchId) || adminBranch) : adminBranch;
   return (
     <div className={"vpos app" + themeCls + (view === "register" ? " cashier-app" : "")}><style>{css}</style>
       <div className="shell">
         <div className="topbar">
-          <Brand sm />
+          {supervisor ? <div className="supervisor-brand"><img src="/cape-town-lounge.png" alt="" /><strong>Cape Town Supervisor</strong></div> : <Brand sm />}
           <div className="right">
             <EnvironmentBadge mode={activeEnvironmentMode} compact />
             {view === "register" ? (
@@ -9365,7 +9373,7 @@ function VisionPOSWorkspace() {
             ) : (
               <div className="branchsel"><Building2 />
                 <select value={adminBranch?.id || ""} onChange={(e) => selectAdminBranch(e.target.value)}>
-                  {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}</select></div>
+                  {selectableBranches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}</select></div>
             )}
             {view === "register" && session && <div className="who"><span className="nm">{session.name}</span><span className="rl">{session.role}</span></div>}
             {view === "admin" && <div className="who"><span className="nm">{session ? session.name : "Admin"}</span><span className="rl">{session ? session.role : data.admin.email}</span></div>}
@@ -9394,7 +9402,9 @@ function VisionPOSWorkspace() {
             : <CloudDataRecovery title="Restoring cashier workspace" message="This device has a valid login, but its local branch catalog is missing. VISIONPOS is syncing from the cloud automatically; use Sync now if it takes more than a few seconds." syncError={syncError} onSync={recoverCloudData} onSignOut={signOutSession} />)}
           {view === "admin" && (restoringWorkspace
             ? <CloudDataRecovery title="Loading current workspace" message="Your latest cloud workspace is being verified before opening." loading={syncing || !syncError} syncError={syncing ? "" : syncError} onSync={() => recoverCloudData({ workspace: true })} onSignOut={signOutSession} />
-            : adminBranch
+            : adminBranch && supervisor && canOpenSupervisorWorkspace(session)
+            ? <SupervisorWorkspace data={data} update={update} branch={adminBranch} user={session} onSyncNow={runSync} environmentMode={activeEnvironmentMode} />
+            : adminBranch && !supervisor
             ? <AdminWorkspace data={data} update={update} branch={adminBranch} user={session ? session.name : "VISIONPOS Admin"} role={session ? session.role : "Admin"} rights={session ? (session.rights || []) : null} sessionToken={session?.sessionToken || ""} online={online} onSyncNow={runSync} onSyncAll={syncAllCloudSessions} onCleanReset={cleanReset} maintenance={maintenance} onRefreshMaintenance={refreshMaintenance} onRunMaintenance={runMaintenance} environment={environmentInfo} onRefreshEnvironment={() => refreshEnvironment({ session: true })} deviceTheme={deviceTheme} onDeviceThemeChange={selectDeviceTheme} />
             : <CloudDataRecovery title="Restoring admin workspace" message="Your workspace will open after the latest cloud data is verified." syncError={syncError} onSync={() => recoverCloudData({ workspace: true })} onSignOut={signOutSession} />)}
         </div>
@@ -9438,10 +9448,10 @@ function AuthHexLogo() {
     </div>
   );
 }
-function AuthShellV3({ children }) {
+function AuthShellV3({ children, supervisor = false }) {
   return (
     <div className="authwrap">
-      <div className="authlogo"><AuthHexLogo /><div className="authwm">visionary<b>pos</b></div></div>
+      <div className="authlogo">{supervisor ? <img className="supervisor-login-logo" src="/cape-town-lounge.png" alt="Cape Town Lounge" /> : <><AuthHexLogo /><div className="authwm">visionary<b>pos</b></div></>}</div>
       {children}
     </div>
   );
@@ -9640,7 +9650,7 @@ function PinScreen({ employees, branchId, onAdmin, onSuccess }) {
     </AuthShellV3>
   );
 }
-function AdminLogin({ onBack, onSignedIn }) {
+function AdminLogin({ onBack, onSignedIn, supervisor = false }) {
   const [email, setEmail] = useState(""), [pw, setPw] = useState(""), [show, setShow] = useState(false), [err, setErr] = useState(""), [forgot, setForgot] = useState(false);
   const initialResetToken = (() => {
     try { return new URLSearchParams(window.location.search).get("resetToken") || ""; } catch (_) { return ""; }
@@ -9694,7 +9704,7 @@ function AdminLogin({ onBack, onSignedIn }) {
         identifier: raw,
         password: pw,
         code: code.trim() || undefined,
-        deviceName: "VISIONPOS Admin"
+        deviceName: supervisor ? "Cape Town Supervisor" : "VISIONPOS Admin"
       });
       if (cloud?.emailVerificationRequired) {
         setEmailVerifyRequired(true);
@@ -9715,6 +9725,11 @@ function AdminLogin({ onBack, onSignedIn }) {
       }
       if (cloud?.account) {
         const emp = accountToSession(cloud.account, "");
+        if (supervisor && !canOpenSupervisorWorkspace(emp)) {
+          await logoutSessionToken(cloud.sessionToken);
+          setErr("Sign in with a supervisor, manager, or administrator account.");
+          return;
+        }
         if (emp) emp.sessionToken = cloud.sessionToken;
         return onSignedIn(emp);
       }
@@ -9899,10 +9914,10 @@ function AdminLogin({ onBack, onSignedIn }) {
     );
   }
   return (
-    <AuthShellV3>
+    <AuthShellV3 supervisor={supervisor}>
       <div className="authform admin-authform">
-        <div className="authpanel-title">Admin / Supervisor sign-in</div>
-        <div className="authpanel-sub">Access the web portal for management, reports, inventory, and branch operations.</div>
+        <div className="authpanel-title">{supervisor ? "Cape Town Supervisor" : "Admin / Supervisor sign-in"}</div>
+        <div className="authpanel-sub">{supervisor ? "Sign in with your VisionPOS staff account." : "Access the web portal for management, reports, inventory, and branch operations."}</div>
         <div className="field" style={{ marginTop: 0 }}><label className="label">Email or phone</label><div className={"input-wrap" + (focusField === "email" ? " kbfocus" : "")}><Mail className="lead" />
           <input className="input lead" type="text" placeholder="you@store.com or 0712345678" value={email} disabled={codeRequired} aria-readonly={codeRequired} tabIndex={codeRequired ? -1 : undefined} onFocus={() => setFocusField("email")} onChange={(e) => { setEmail(e.target.value); setErr(""); resetCodeStep(); }} onKeyDown={(e) => e.key === "Enter" && submit()} /></div></div>
         <div className="field"><label className="label">Password</label><div className={"input-wrap" + (focusField === "pw" ? " kbfocus" : "")}>
@@ -9919,7 +9934,7 @@ function AdminLogin({ onBack, onSignedIn }) {
         <div className="authforgot" onClick={() => { setResetEmail(email.trim()); setForgot(true); setErr(""); }}>Forgot password?</div>
         {onBack && <button className="authback" onClick={onBack}><ArrowLeft /> Back to staff PIN</button>}
       </div>
-      <DesktopDownloadSection />
+      {!supervisor && <DesktopDownloadSection />}
     </AuthShellV3>
   );
 }
@@ -11109,6 +11124,53 @@ function InsightsTab({ data, online }) {
     </div>
   );
 }
+const SUPERVISOR_SECTIONS = [
+  { id: "stock", label: "Stock counts", icon: Boxes, right: "stock" },
+  { id: "externalLoans", label: "External loans", icon: ClipboardCheck, right: "stock" },
+  { id: "invoices", label: "Invoice clearing", icon: Receipt, right: "invoices" },
+  { id: "close", label: "End of day", icon: Clock3, right: "invoices" },
+  { id: "audit", label: "Reconciliation audit", icon: ClipboardCheck },
+];
+
+function SupervisorWorkspace({ data, update, branch, user, onSyncNow, environmentMode }) {
+  const [selection, setSelection] = useState("");
+  const rootRef = useRef(null);
+  const role = String(user.role).toLowerCase();
+  const isAdmin = role === "owner" || role === "admin";
+  const sections = SUPERVISOR_SECTIONS.filter(({ right }) => isAdmin || !right || hasRight(user.rights, right));
+  const active = sections.find(({ id }) => id === selection)?.id || sections[0]?.id;
+  useLayoutEffect(() => {
+    const shell = rootRef.current?.closest(".content");
+    const className = active === "invoices" || active === "close" ? "invoice-page-active"
+      : active === "audit" ? "mpesa-page-active" : "";
+    if (!shell || !className) return;
+    shell.classList.add(className);
+    return () => shell.classList.remove(className);
+  }, [active]);
+
+  const invoiceWorkspace = active === "invoices" || active === "close";
+  return <main className="supervisor-workspace" ref={rootRef}>
+    <nav className="supervisor-nav" aria-label="Supervisor workspaces">
+      {sections.map(({ id, label, icon: Icon }) =>
+        <button key={id} type="button" aria-current={active === id ? "page" : undefined} onClick={() => setSelection(id)}>
+          <Icon aria-hidden="true" /><span>{label}</span>
+        </button>
+      )}
+    </nav>
+    <div key={branch.id + ":" + active} className="supervisor-content admincontent">
+      {active === "stock" && (branch.active === false
+        ? <div className="notice">{branch.name} is disabled for stock counts.</div>
+        : <StockTab data={data} update={update} branch={branch} isAdmin={isAdmin} onSyncNow={onSyncNow} countsOnly />)}
+      {active === "externalLoans" && (branch.active === false
+        ? <div className="notice">{branch.name} is disabled for external loans.</div>
+        : <ExternalStockLoansTab data={data} update={update} branch={branch} actor={user} lockBranch />)}
+      {invoiceWorkspace && <InvoicesTab data={data} update={update} branch={branch} user={user}
+        initialFilter="open" environmentMode={environmentMode} focusedView={active === "close" ? "closes" : "invoices"} />}
+      {active === "audit" && <MpesaInvoiceAuditTab data={data} branch={branch} lockBranch />}
+    </div>
+  </main>;
+}
+
 function AdminWorkspace({ data, update, branch, user, role, rights, sessionToken, online, onSyncNow, onSyncAll, environment, onRefreshEnvironment, onCleanReset, maintenance, onRefreshMaintenance, onRunMaintenance, deviceTheme, onDeviceThemeChange }) {
   const [tab, setTab] = useState("dashboard");
   const [stockFile, setStockFile] = useState(null);
@@ -11356,6 +11418,7 @@ function AdminWorkspace({ data, update, branch, user, role, rights, sessionToken
 }
 function PageHead({ title, sub, right }) { return (<div className="page-h"><div><div className="title" style={{ fontSize: 19 }}>{title}</div>{sub && <div className="sub">{sub}</div>}</div>{right}</div>); }
 function WorkspaceQuickNav({ label, items, onNavigate }) {
+  if (!onNavigate) return null;
   return <nav className="workspace-quick-nav" aria-label={`${label} quick access`}>
     <span>{label}</span>
     <div>{items.map((item) => {
@@ -11550,11 +11613,11 @@ function invoiceCanBeWrittenOff(data, invoice) {
   return matches.length === 1 && ["inactive", "disabled"].includes(matches[0].status);
 }
 
-function InvoicesTab({ data, update, branch, user, initialCashier = "all", initialFilter = "all", environmentMode = "test", onOpenDebtPayments }) {
+function InvoicesTab({ data, update, branch, user, initialCashier = "all", initialFilter = "all", environmentMode = "test", onOpenDebtPayments, focusedView }) {
   const cur = data.settings.currency;
   const timeZone = normalizeBusinessTimeZone(data.settings.timeZone);
   const [filter, setFilter] = useState(initialFilter), [query, setQuery] = useState(""), [sortMode, setSortMode] = useState("oldest");
-  const [workspaceView, setWorkspaceView] = useState("invoices");
+  const [workspaceView, setWorkspaceView] = useState(focusedView || "invoices");
   const [closeSort, setCloseSort] = useState("newest");
   const [cashierFilter, setCashierFilter] = useState(initialCashier);
   const [serviceFilter, setServiceFilter] = useState("all");
@@ -11914,7 +11977,7 @@ function InvoicesTab({ data, update, branch, user, initialCashier = "all", initi
     setEod(null);
     setMobileFiltersOpen(false);
   };
-  const canCloseCurrentBusinessDay = workspaceView === "invoices" && businessDayFilter === "current" && !hasCustomDateRange;
+  const canCloseCurrentBusinessDay = focusedView === "closes" || (!focusedView && workspaceView === "invoices" && businessDayFilter === "current" && !hasCustomDateRange);
   const reviewInventoryDebt = async (debt, decision) => {
     if (!debt || debtReviewingId) return;
     const confirmText = decision === "approved"
@@ -11949,7 +12012,7 @@ function InvoicesTab({ data, update, branch, user, initialCashier = "all", initi
       {branch.active === false && <div className="notice branch-disabled-history" role="status">
         <b>Branch Disabled</b> · {branch.name}
       </div>}
-      <PageHead title="Sales & Invoices" sub={branch.active === false ? `Invoice history - ${branch.name}`
+      <PageHead title={focusedView === "closes" ? "End of day" : focusedView ? "Invoice clearing" : "Sales & Invoices"} sub={focusedView ? branch.name : branch.active === false ? `Invoice history - ${branch.name}`
         : `Review sales, settle balances, and close the day - ${branch.name}`}
         right={branch.active !== false && canCloseCurrentBusinessDay ? <button
           className="btn sm btn-primary"
@@ -11958,10 +12021,10 @@ function InvoicesTab({ data, update, branch, user, initialCashier = "all", initi
           onClick={() => setEod({ mode: "live" })}
         ><Check /> {sinceEndDay.length === 0 ? "Nothing to close" : "Close day"}</button> : null} />
 
-      <div className="invoice-workspace-tabs" role="tablist" aria-label="Sales and invoicing sections">
+      {!focusedView && <div className="invoice-workspace-tabs" role="tablist" aria-label="Sales and invoicing sections">
         <button type="button" role="tab" aria-selected={workspaceView === "invoices"} className={workspaceView === "invoices" ? "active" : ""} onClick={() => switchInvoiceWorkspace("invoices")}><Receipt /> Invoices <span>{displayInvoices.length}</span></button>
         <button type="button" role="tab" aria-selected={workspaceView === "closes"} className={workspaceView === "closes" ? "active" : ""} onClick={() => switchInvoiceWorkspace("closes")}><FileText /> Day closes <span>{closes.length}</span></button>
-      </div>
+      </div>}
 
       {workspaceView === "invoices" && <div className="invoice-workspace-view">
         <div className="invoice-compact-summary">
@@ -12099,7 +12162,7 @@ function InvoicesTab({ data, update, branch, user, initialCashier = "all", initi
 
       {eod && (branch.active !== false || eod.mode === "view") && <EndOfDayModal data={data} update={update} branch={branch} user={user} doc={eod.doc} onClose={() => setEod(null)} />}
       {branch.active !== false && quickSettlement && <InvoiceDetailModal inv={quickSettlement} data={data} update={update} cur={cur} user={user} initialMpesaCode={readyMpesaCode} settlementOnly onClose={() => setQuickSettlement(null)} />}
-      {detail && <InvoiceDetailModal inv={detail} data={data} update={update} cur={cur} user={user} initialMpesaCode={readyMpesaCode} onReprint={(live) => setReceipt(live)} onClose={() => setDetail(null)} />}
+      {detail && <InvoiceDetailModal inv={detail} data={data} update={update} cur={cur} user={user} settlementOnly={Boolean(focusedView)} initialMpesaCode={readyMpesaCode} onReprint={(live) => setReceipt(live)} onClose={() => setDetail(null)} />}
       {receipt && <InvoiceReceipt inv={receipt} cur={cur} store={branchForInvoice(receipt).name} location={branchForInvoice(receipt).location} till={branchForInvoice(receipt).mpesaTill || data.settings.mpesaTill} environmentMode={environmentMode} onClose={() => setReceipt(null)} />}
     </div>
   );
@@ -15078,7 +15141,7 @@ function StockFilesSelect({ onOpen, branchId }) {
   </select>;
 }
 
-function StockTab({ data, update, branch, isAdmin, onNavigate, onSyncNow, onOpenStockFiles }) {
+function StockTab({ data, update, branch, isAdmin, onNavigate, onSyncNow, onOpenStockFiles, countsOnly = false }) {
   const cur = data.settings.currency;
   const pageSize = useCompactStockCount() ? 16 : STOCK_COUNT_PAGE_SIZE;
   const countInputRefs = useRef(new Map());
@@ -15732,12 +15795,12 @@ function StockTab({ data, update, branch, isAdmin, onNavigate, onSyncNow, onOpen
   };
 
   if (inventoryMode === "quick") {
-    return <QuickInventoryTab data={data} update={update} branch={branch} isAdmin={isAdmin} initialBranchId={bId} onSyncNow={onSyncNow} onOpenStockFiles={onOpenStockFiles} onBack={(nextBranchId) => { setBId(nextBranchId || bId); setInventoryMode("full"); }} />;
+    return <QuickInventoryTab data={data} update={update} branch={branch} isAdmin={isAdmin} initialBranchId={bId} lockBranch={countsOnly} onSyncNow={onSyncNow} onOpenStockFiles={onOpenStockFiles} onBack={(nextBranchId) => { setBId(nextBranchId || bId); setInventoryMode("full"); }} />;
   }
 
   return (
     <div className="stock-control">
-      <PageHead title="Stock" sub={"Locked stock count sessions & levels - " + bname} right={<StockFilesSelect onOpen={onOpenStockFiles} branchId={bId} />} />
+      <PageHead title={countsOnly ? "Stock counts" : "Stock"} sub={countsOnly ? bname : "Locked stock count sessions & levels - " + bname} right={<StockFilesSelect onOpen={onOpenStockFiles} branchId={bId} />} />
       <WorkspaceQuickNav label="Inventory" onNavigate={onNavigate} items={[
         { id: "products", label: "Catalog", icon: Tag },
         { id: "purchases", label: "Purchase orders", icon: ShoppingBag },
@@ -15745,14 +15808,14 @@ function StockTab({ data, update, branch, isAdmin, onNavigate, onSyncNow, onOpen
         { id: "pricing", label: "Pricing", icon: Tags },
       ]} />
       <div className="ptools stock-toolbar">
-        <select className="select" style={{ width: 180 }} value={bId} onChange={(e) => { setBId(e.target.value); setCountPage(0); setReport(null); setTemplateOpen(false); setTemplateSelectedIds([]); }}>
+        {!countsOnly && <select className="select" style={{ width: 180 }} value={bId} onChange={(e) => { setBId(e.target.value); setCountPage(0); setReport(null); setTemplateOpen(false); setTemplateSelectedIds([]); }}>
           {data.branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-        </select>
+        </select>}
         <div className="possearch"><Search /><input placeholder="Search product name, SKU, or barcode..." value={q} onChange={(e) => { setQ(e.target.value); setCountPage(0); }} /></div>
         <button className="btn sm btn-primary" onClick={() => setInventoryMode("quick")}><ClipboardCheck /> Quick inventory</button>
         <button className={"btn sm " + (scannerOn ? "btn-primary" : "btn-ghost")} onClick={() => setScannerOn((v) => !v)}><Barcode /> USB scanner</button>
         <button className="btn sm btn-ghost" disabled={session?.status !== "open"} onClick={() => setCameraOpen(true)}><Camera /> Camera scan</button>
-        <details className="stock-tools">
+        {!countsOnly && <details className="stock-tools">
           <summary className="btn sm btn-ghost">Stock tools <ChevronDown /></summary>
           <div className="stock-tools-actions" onClick={(event) => {
             if (event.target.closest("button:enabled")) event.currentTarget.closest("details").open = false;
@@ -15761,7 +15824,7 @@ function StockTab({ data, update, branch, isAdmin, onNavigate, onSyncNow, onOpen
             <button className="btn sm btn-ghost" onClick={openLoss}><TrendingDown /> Record loss / damage</button>
             <button className="btn sm btn-ghost" onClick={openStockTemplate}><Download /> Stock template</button>
           </div>
-        </details>
+        </details>}
       </div>
       {scanMsg && <div className="notice" style={{ marginBottom: 12 }}>{scanMsg} <button className="linknum" onClick={() => setScanMsg("")} style={{ marginLeft: 8 }}>dismiss</button></div>}
       <div className="stock-metrics">
@@ -16013,7 +16076,7 @@ function StockTab({ data, update, branch, isAdmin, onNavigate, onSyncNow, onOpen
   );
 }
 
-function QuickInventoryTab({ data, update, branch, isAdmin, initialBranchId, onSyncNow, onBack, onOpenStockFiles }) {
+function QuickInventoryTab({ data, update, branch, isAdmin, initialBranchId, onSyncNow, onBack, onOpenStockFiles, lockBranch = false }) {
   const cur = data.settings.currency;
   const operator = stockCountOperator(data);
   const countInputRefs = useRef(new Map());
@@ -16325,9 +16388,9 @@ function QuickInventoryTab({ data, update, branch, isAdmin, initialBranchId, onS
       <PageHead title="Quick inventory" sub={"Count selected products only - " + bname} right={<StockFilesSelect onOpen={onOpenStockFiles} branchId={bId} />} />
       <div className="ptools stock-toolbar">
         <button className="btn sm btn-ghost" onClick={() => onBack(bId)}><ArrowLeft /> Full stock count</button>
-        <select className="select" style={{ width: 180 }} value={bId} onChange={(e) => changeBranch(e.target.value)}>
+        {!lockBranch && <select className="select" style={{ width: 180 }} value={bId} onChange={(e) => changeBranch(e.target.value)}>
           {data.branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-        </select>
+        </select>}
         <div className="possearch"><Search /><input placeholder="Search product name, SKU, or barcode..." value={q} onChange={(e) => setQ(e.target.value)} /></div>
         <button className={"btn sm " + (scannerOn ? "btn-primary" : "btn-ghost")} disabled={!!lockedSession} onClick={() => setScannerOn((value) => !value)}><Barcode /> USB scanner</button>
         <button className="btn sm btn-ghost" disabled={!!lockedSession} onClick={() => setCameraOpen(true)}><Camera /> Camera scan</button>
@@ -18875,7 +18938,7 @@ function BorrowingTab({ data, update, approver, approverRole }) {
     </div>
   );
 }
-function ExternalStockLoansTab({ data, update, branch, actor }) {
+function ExternalStockLoansTab({ data, update, branch, actor, lockBranch = false }) {
   const [branchId, setBranchId] = useState(branch.id);
   const [borrowerName, setBorrowerName] = useState("");
   const [borrowerContact, setBorrowerContact] = useState("");
@@ -19194,7 +19257,7 @@ function ExternalStockLoansTab({ data, update, branch, actor }) {
           </div>
         </div>
         <div className="external-stock-filter-field external-stock-filter-branch">
-          <label className="label">Branch<select className="select" value={ledgerBranchId} onChange={(event) => setLedgerBranchId(event.target.value)}><option value="">All branches</option>{data.branches.filter((entry) => entry.active !== false).map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></label>
+          <label className="label">Branch<select className="select" disabled={lockBranch} value={ledgerBranchId} onChange={(event) => setLedgerBranchId(event.target.value)}><option value="">All branches</option>{data.branches.filter((entry) => entry.active !== false).map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></label>
         </div>
         <div className="external-stock-filter-field">
           <span className="external-stock-filter-caption">Issued date</span>
@@ -19211,7 +19274,7 @@ function ExternalStockLoansTab({ data, update, branch, actor }) {
       <div className="section-title"><ClipboardCheck /> Lend stock</div>
       <div className="sub external-stock-card-sub">Record stock issued to an outside shop.</div>
       <div className="external-stock-form">
-        <label className="label">Branch<select className="select" value={branchId} onChange={(event) => { setBranchId(event.target.value); setSavedBorrowerId(""); setLines([]); }}><option value="">Choose branch</option>{data.branches.filter((entry) => entry.active !== false).map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></label>
+        <label className="label">Branch<select className="select" disabled={lockBranch} value={branchId} onChange={(event) => { setBranchId(event.target.value); setSavedBorrowerId(""); setLines([]); }}><option value="">Choose branch</option>{data.branches.filter((entry) => entry.active !== false).map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></label>
         <label className="label">Saved outside shop<select className="select" value={savedBorrowerId} onChange={(event) => { const selected = savedBorrowers.find((entry) => entry.id === event.target.value); setSavedBorrowerId(event.target.value); if (selected) { setBorrowerName(selected.name); setBorrowerContact(selected.contact); } }}><option value="">New shop or select saved</option>{savedBorrowers.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}{entry.contact ? ` — ${entry.contact}` : ""}</option>)}</select></label>
         <label className="label">Outside shop<input className="input" value={borrowerName} onChange={(event) => { setBorrowerName(event.target.value); setSavedBorrowerId(""); }} placeholder="Shop name" /></label>
         <label className="label">Contact person<input className="input" value={borrowerContact} onChange={(event) => setBorrowerContact(event.target.value)} placeholder="Person's name" required /></label>
@@ -19231,7 +19294,7 @@ function ExternalStockLoansTab({ data, update, branch, actor }) {
       <div className="section-title"><ShoppingBag /> Receive borrowed stock</div>
       <div className="sub external-stock-card-sub">Creates a normal purchase at the last buying price.</div>
       <div className="external-stock-form">
-        <label className="label">Branch<select className="select" value={receiptBranchId} onChange={(event) => { setReceiptBranchId(event.target.value); setReceiptLines([]); setReceiptProductId(""); setReceiptSearch(""); }}><option value="">Choose branch</option>{data.branches.filter((entry) => entry.active !== false).map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></label>
+        <label className="label">Branch<select className="select" disabled={lockBranch} value={receiptBranchId} onChange={(event) => { setReceiptBranchId(event.target.value); setReceiptLines([]); setReceiptProductId(""); setReceiptSearch(""); }}><option value="">Choose branch</option>{data.branches.filter((entry) => entry.active !== false).map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></label>
         <label className="label">Saved outside shop<select className="select" value="" onChange={(event) => { const selected = savedExternalSuppliers.find((entry) => entry.id === event.target.value); if (selected) { setReceiptSupplierName(selected.name); setReceiptContact(selected.contact); } }}><option value="">New shop or select saved</option>{savedExternalSuppliers.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}{entry.contact ? ` — ${entry.contact}` : ""}</option>)}</select></label>
         <label className="label">Outside shop<input className="input" value={receiptSupplierName} onChange={(event) => setReceiptSupplierName(event.target.value)} placeholder="Shop name" /></label>
         <label className="label">Contact person<input className="input" value={receiptContact} onChange={(event) => setReceiptContact(event.target.value)} placeholder="Person's name" required /></label>
@@ -23610,7 +23673,7 @@ function MpesaTransactionsTab({ data, branch, onNavigate, allowAllBranches = fal
   );
 }
 
-function MpesaInvoiceAuditTab({ data, branch, onNavigate }) {
+function MpesaInvoiceAuditTab({ data, branch, onNavigate, lockBranch = false }) {
   const pageSize = 100;
   const maxTransactions = 5000;
   const timeZone = normalizeBusinessTimeZone(data?.settings?.timeZone);
@@ -23854,7 +23917,7 @@ function MpesaInvoiceAuditTab({ data, branch, onNavigate }) {
     ]} />
 
     <section className="audit-controls" aria-label="Audit scope">
-      <label><span>Branch</span><select className="select" value={branchScope} onChange={(event) => { setBranchScope(event.target.value); setBusinessDaySelection("current"); }}>
+      <label><span>Branch</span><select className="select" disabled={lockBranch} value={branchScope} onChange={(event) => { setBranchScope(event.target.value); setBusinessDaySelection("current"); }}>
         {dateMode !== "business" ? <option value="all">All branches</option> : null}
         {branches.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
       </select></label>
