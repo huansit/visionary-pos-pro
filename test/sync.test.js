@@ -4317,11 +4317,13 @@ test("emergency browser checkout requires active access and saves a sale once", 
     assert.ok(body.invoices.some((invoice) => invoice.number === terminalReceipt.number && invoice.outstandingCents === 1250));
   });
   await pool.query(
-    "INSERT INTO kopokopo_transactions (id, webhook_event_id, reference, reference_last4, amount_cents, currency, status, branch_id, payer_name) VALUES ('cape-terminal-balance', 'cape-terminal-balance-event', 'CAPECODET988', 'T988', 1250, 'KES', 'Received', $1, 'Terminal Payer')",
+    "INSERT INTO kopokopo_transactions (id, webhook_event_id, reference, reference_last4, amount_cents, currency, status, branch_id, payer_name) VALUES ('cape-terminal-balance', 'cape-terminal-balance-event', 'CAPECODET988', 'T988', 1750, 'KES', 'Received', $1, 'Terminal Payer')",
     [branchId]
   );
   const terminalSettlement = { invoiceId: "inv-emergency-" + terminalSale.requestId, reference: "T988",
     requestId: "94e291a2-7b6f-4201-9a8f-b504e5ede1d7", expectedBalanceCents: 1250, approvedPaymentCents: 1250 };
+  await desktopCall("receipt-preview").send({ reference: "T988", totalCents: 1250 })
+    .expect(200).expect({ customerName: "Terminal Payer", paymentCents: 1250 });
   await desktopCall("invoice-payment").send(terminalSettlement).expect(200)
     .expect(({ body }) => assert.equal(body.paidCents, 2000));
   await call("get", "sales").expect(200).expect(({ body }) => {
@@ -4331,14 +4333,17 @@ test("emergency browser checkout requires active access and saves a sale once", 
   await desktopCall("void-request", otherDesktop).send(desktopVoid).expect(401);
   await desktopCall("void-request").send({ ...desktopVoid, invoiceId: "cape-sales-other-cashier" }).expect(404);
   const { body: desktopVoidRequest } = await desktopCall("void-request").send(desktopVoid).expect(201);
-  await desktopCall("receipt-preview").send({ reference: "T988", totalCents: 1250 }).expect(409)
-    .expect(({ body }) => assert.equal(body.error, "emergency_mpesa_used"));
+  await desktopCall("invoice-payment").send(terminalSettlement).expect(200)
+    .expect(({ body }) => assert.equal(body.paidCents, 2000));
+  await desktopCall("receipt-preview").send({ reference: "T988", totalCents: 1250 })
+    .expect(200).expect({ customerName: "Terminal Payer", paymentCents: 500 });
   const approveDesktopVoid = { id: "cape-desktop-void-approved", type: "invoiceVoidDecision", branchId,
     payload: { ...desktopVoid, requestId: desktopVoidRequest.id, decision: "approved" } };
   await withAdminSession(request(app).post("/api/sync/push")).send({ events: [approveDesktopVoid] }).expect(200)
     .expect(({ body }) => assert.ok(body.accepted.includes(approveDesktopVoid.id)));
   await desktopCall("receipt-preview").send({ reference: "T987", totalCents: 750 }).expect(200);
-  await desktopCall("receipt-preview").send({ reference: "T988", totalCents: 1250 }).expect(200);
+  await desktopCall("receipt-preview").send({ reference: "T988", totalCents: 1750 })
+    .expect(200).expect({ customerName: "Terminal Payer", paymentCents: 1750 });
   await request(app).get("/api/sync/pull").set("X-Session-Token", login.sessionToken).expect(401);
   await withAdminSession(request(app).post("/api/sync/emergency-cashier/access"))
     .send({ cashierIds: [], minutes: 0 }).expect(200);

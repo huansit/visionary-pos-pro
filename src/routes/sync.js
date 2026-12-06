@@ -826,32 +826,35 @@ async function capeTownMpesaTransaction(client, account, requestId, method, refe
   if (!rows.length) throw syncEventError("emergency_mpesa_pending");
   const eligible = rows.filter((row) => !row.reversed_at && row.purpose !== "stock_funding" && row.currency === "KES"
     && ["received", "complete", "completed", "success"].includes(String(row.status).toLowerCase()));
-  const matchingAmount = eligible.filter((row) => Number(row.amount_cents) === totalCents);
+  const availableCents = (row) => Number(row.amount_cents) - Number(row.allocated_cents);
+  const matchingAmount = eligible.filter((row) => availableCents(row) === totalCents && totalCents > 0);
   if (matchingAmount.length > 1) throw syncEventError("emergency_mpesa_ambiguous");
-  const [partialCandidate] = eligible;
-  const transaction = matchingAmount[0] || (isSuffix && eligible.length === 1
-    && Number(partialCandidate.amount_cents) > 0 && Number(partialCandidate.amount_cents) < totalCents ? partialCandidate : null);
-  if (!transaction) {
-    if (isSuffix && eligible.length && eligible.every((row) => Number(row.allocated_cents) > 0)) {
+  const [candidate] = eligible;
+  const transaction = matchingAmount[0] || (method === "mpesa_receipt" && totalCents > 0
+    && eligible.length === 1 && (isSuffix || availableCents(candidate) >= totalCents) ? candidate : null);
+  if (!transaction || availableCents(transaction) <= 0) {
+    if (eligible.length && eligible.every((row) => availableCents(row) <= 0)) {
       throw syncEventError("emergency_mpesa_used");
     }
+    if (isSuffix && totalCents > 0 && eligible.length > 1) throw syncEventError("emergency_mpesa_ambiguous");
     throw syncEventError(totalCents === 0 ? "emergency_mpesa_pending" : "emergency_mpesa_mismatch");
   }
   const { rows: [webhook] } = await client.query("SELECT topic FROM kopokopo_webhook_events WHERE event_id = $1", [transaction.webhook_event_id]);
   if (webhook?.topic && !["buygoods_transaction_received", "b2b_transaction_received"].includes(String(webhook.topic).toLowerCase())) {
     throw syncEventError("emergency_mpesa_mismatch");
   }
-  if (Number(transaction.allocated_cents) > 0) throw syncEventError("emergency_mpesa_used");
-  if (!allocate) return transaction;
-  const paymentCents = Number(transaction.amount_cents);
+  const paymentCents = Math.min(totalCents, availableCents(transaction));
+  if (!allocate) return { ...transaction, paymentCents };
   if ((paymentCents < totalCents || approvedPaymentCents !== undefined) && approvedPaymentCents !== paymentCents) {
     throw syncEventError("emergency_mpesa_amount_changed");
   }
   const saved = await client.query(
-    `UPDATE kopokopo_transactions SET allocated_cents = $2, updated_at = ${isMySql ? "NOW()" : "now()"}
-       WHERE id = $1 AND allocated_cents = 0 AND reversed_at IS NULL`, [transaction.id, paymentCents]);
+    `UPDATE kopokopo_transactions
+        SET allocated_cents = allocated_cents + $2, updated_at = ${isMySql ? "NOW()" : "now()"}
+      WHERE id = $1 AND allocated_cents = $3 AND amount_cents - allocated_cents >= $2
+        AND reversed_at IS NULL`, [transaction.id, paymentCents, Number(transaction.allocated_cents)]);
   if (saved.rowCount !== 1) throw syncEventError("emergency_mpesa_mismatch");
-  return transaction;
+  return { ...transaction, paymentCents };
 }
 
 router.post("/emergency-cashier/receipt-preview", requireCapeTownCashierAccess, handleCapeTownReceiptPreview);
@@ -865,7 +868,7 @@ async function handleCapeTownReceiptPreview(req, res, next) {
   }
   try {
     const receipt = await capeTownMpesaTransaction({ query: q }, req.account, null, "mpesa_receipt", reference, totalCents, false);
-    res.json({ customerName: receipt.payer_name?.trim().slice(0, 120) || "", paymentCents: Number(receipt.amount_cents) });
+    res.json({ customerName: receipt.payer_name?.trim().slice(0, 120) || "", paymentCents: receipt.paymentCents });
   } catch (error) {
     if (/^emergency_mpesa_/.test(error.code || "")) return res.status(409).json({ error: error.code });
     next(error);
@@ -981,7 +984,7 @@ async function handleCapeTownInvoicePayment(req, res, next) {
       const balance = totalCents - paidCents;
       if (balance !== expectedBalanceCents) throw syncEventError("emergency_invoice_balance_changed");
       const transaction = await capeTownMpesaTransaction(client, req.account, requestId, "mpesa_receipt", reference, balance, true, approvedPaymentCents);
-      const amount = Number(transaction.amount_cents);
+      const amount = transaction.paymentCents;
       const ts = serverNow();
       await recordCapeTownPayment(client, { invoiceId, branchId, paymentId, batchKey, ts,
         transactionId: transaction.id, paidCents: amount, account: req.account });
@@ -1053,7 +1056,7 @@ async function handleCapeTownCheckout(req, res, next) {
       const transactionId = transaction?.id;
       const invoiceCustomerName = transaction?.payer_name?.trim().slice(0, 120) || customerName.trim();
       const ts = serverNow();
-      const paidCents = paymentMethod === "invoice" ? 0 : transaction ? Number(transaction.amount_cents) : totalCents;
+      const paidCents = paymentMethod === "invoice" ? 0 : transaction ? transaction.paymentCents : totalCents;
       const { event, number } = await assignInvoiceNumber(client, {
         id, branchId, clientTs: ts, payload: { id, branchId, ts, date: businessDateValue(ts), serviceType, customerName: invoiceCustomerName,
           cashierId: req.account.id, cashier: req.account.name, items: lines, totalCents, paidCents,
