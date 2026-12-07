@@ -6327,12 +6327,17 @@ body{overscroll-behavior:none}
 .mpesa-settlement-receipt strong{display:block;font-size:12.5px;line-height:1.2}.mpesa-settlement-receipt small{display:block;margin-top:3px;color:var(--muted-2);font-size:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .mpesa-settlement-receipt .receipt-amount{display:grid;justify-items:end;gap:4px;font-family:var(--font-mono);font-size:12px;font-weight:850;text-align:right}.mpesa-settlement-receipt.is-available .receipt-amount>span:first-child{color:var(--ok)}.mpesa-settlement-receipt.is-partial .receipt-amount>span:first-child{color:var(--warn)}.mpesa-settlement-receipt.is-used .receipt-amount>span:first-child{color:var(--danger)}
 .mpesa-settlement-code{min-width:58px;min-height:34px;padding:5px 8px;border:1px solid color-mix(in srgb,var(--accent) 35%,var(--border-soft));border-radius:7px;background:rgba(14,165,181,.08);color:var(--accent);font:850 13px var(--font-mono);letter-spacing:.06em;cursor:pointer;touch-action:manipulation}
-.invoice-workspace-view>.mpesa-receipt-strip{position:static;min-width:0;margin-bottom:8px;padding:8px}
-.invoice-workspace-view>.mpesa-receipt-strip .mpesa-settlement-receipts{grid-auto-flow:column;grid-template-columns:none;grid-auto-columns:clamp(172px,58vw,235px);max-height:none;overflow-x:auto;overflow-y:hidden;scroll-snap-type:x proximity;overscroll-behavior-x:contain}
+.invoice-workspace-view>.mpesa-receipt-strip{position:static;min-width:0;margin-bottom:6px;padding:5px 7px;gap:3px}
+.mpesa-receipt-strip .mpesa-settlement-rail-head{align-items:center}
+.mpesa-receipt-strip .mpesa-settlement-rail-head>div{display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 7px;min-width:0}
+.mpesa-receipt-strip .mpesa-settlement-rail-head .iconbtn{width:36px;height:36px;flex:0 0 36px}
+.invoice-workspace-view>.mpesa-receipt-strip .mpesa-settlement-receipts{grid-auto-flow:column;grid-template-columns:none;grid-auto-columns:min(228px,78vw);max-height:none;overflow-x:auto;overflow-y:hidden;scroll-snap-type:x proximity;overscroll-behavior-x:contain}
 .invoice-workspace-view>.mpesa-receipt-strip .mpesa-settlement-receipts:empty{display:none}
-.mpesa-receipt-strip .mpesa-settlement-receipt{scroll-snap-align:start;min-height:56px;padding:5px 7px}
+.mpesa-receipt-strip .mpesa-settlement-receipt{scroll-snap-align:start;min-height:46px;padding:0 4px 0 6px;gap:5px}
 .mpesa-receipt-strip .mpesa-settlement-receipt strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.mpesa-receipt-strip .mpesa-settlement-code{min-height:44px;min-width:54px}
+.mpesa-receipt-strip .mpesa-settlement-receipt small{margin-top:2px;font-size:9px}
+.mpesa-receipt-strip .mpesa-settlement-receipt .receipt-amount{display:flex;align-items:center;gap:4px;font-size:11px;white-space:nowrap}
+.mpesa-receipt-strip .mpesa-settlement-code{min-height:44px;min-width:44px;padding:0 4px;font-size:12px}
 .mpesa-settlement-code:hover,.mpesa-settlement-code:focus-visible{border-color:var(--accent);background:rgba(14,165,181,.16);outline:none}
 .mpesa-settlement-used{display:inline-flex;align-items:center;justify-content:center;min-width:58px;min-height:34px;padding:5px 8px;border:1px solid var(--border-soft);border-radius:7px;background:var(--surface);color:var(--muted-2);font:800 10px var(--font);letter-spacing:.03em;text-transform:uppercase}
 @media(max-width:1040px){.invoice-settlement-layout{grid-template-columns:1fr}.mpesa-settlement-rail{position:static;order:-1}.mpesa-settlement-receipts{max-height:none}}
