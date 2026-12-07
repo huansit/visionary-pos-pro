@@ -8676,9 +8676,13 @@ function CapeTownMpesaReceipts({ token, businessDays, dayClosedAt, lastAllocated
   </section>;
 }
 
+const CAPE_TOWN_SUPERVISOR_BRANCH_ID = "b_cpt";
+
 function canOpenSupervisorWorkspace(account) {
   return ["owner", "admin", "manager", "supervisor"].includes(String(account?.role || "").toLowerCase())
-    && account?.kind !== "cashier";
+    && account?.kind !== "cashier"
+    && (!account.branchId || account.branchId === CAPE_TOWN_SUPERVISOR_BRANCH_ID
+      || ["owner", "admin"].includes(String(account.role).toLowerCase()));
 }
 
 function VisionPOSWorkspace({ supervisor = false }) {
@@ -9354,14 +9358,13 @@ function VisionPOSWorkspace({ supervisor = false }) {
     </div></div>);
   }
   const branches = Array.isArray(data.branches) ? data.branches : [];
-  const supervisorBranchId = supervisor && ["supervisor", "manager"].includes(String(session?.role || "").toLowerCase())
-    ? session.branchId : "";
-  const selectableBranches = supervisorBranchId ? branches.filter((b) => b.id === supervisorBranchId) : branches;
-  const adminBranch = selectableBranches.find((b) => b.id === adminBranchId)
-    || selectableBranches.find((b) => b.id === session?.branchId)
-    || selectableBranches.find((b) => b.id === data.settings.activeBranchId)
-    || selectableBranches[0]
-    || null;
+  const adminBranch = supervisor
+    ? branches.find((branch) => branch.id === CAPE_TOWN_SUPERVISOR_BRANCH_ID) || null
+    : branches.find((branch) => branch.id === adminBranchId)
+      || branches.find((branch) => branch.id === session?.branchId)
+      || branches.find((branch) => branch.id === data.settings.activeBranchId)
+      || branches[0]
+      || null;
   const cashierBranch = session ? (branches.find((b) => b.id === session.branchId) || adminBranch) : adminBranch;
   return (
     <div className={"vpos app" + themeCls + (view === "register" ? " cashier-app" : "")}><style>{css}</style>
@@ -9370,15 +9373,15 @@ function VisionPOSWorkspace({ supervisor = false }) {
           {supervisor ? <div className="supervisor-brand"><img src="/cape-town-lounge.png" alt="" /><strong>Cape Town Supervisor</strong></div> : <Brand sm />}
           <div className="right">
             <EnvironmentBadge mode={activeEnvironmentMode} compact />
-            {view === "register" ? (
+            {!supervisor && (view === "register" ? (
               <div className="branchsel locked" title="This cashier is locked to one branch">
                 <Building2 /><span>{cashierBranch?.name || session?.branchId || "Loading branch"}</span><Lock style={{ width: 13, height: 13, opacity: .7 }} />
               </div>
             ) : (
               <div className="branchsel"><Building2 />
                 <select value={adminBranch?.id || ""} onChange={(e) => selectAdminBranch(e.target.value)}>
-                  {selectableBranches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}</select></div>
-            )}
+                  {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}</select></div>
+            ))}
             {view === "register" && session && <div className="who"><span className="nm">{session.name}</span><span className="rl">{session.role}</span></div>}
             {view === "admin" && <div className="who"><span className="nm">{session ? session.name : "Admin"}</span><span className="rl">{session ? session.role : data.admin.email}</span></div>}
             <div className="usermenu-wrap" ref={menuRef}>
@@ -9410,7 +9413,7 @@ function VisionPOSWorkspace({ supervisor = false }) {
             ? <SupervisorWorkspace data={data} update={update} branch={adminBranch} user={session} onSyncNow={runSync} online={online} syncing={syncing} syncLabel={syncLabel} environmentMode={activeEnvironmentMode} />
             : adminBranch && !supervisor
             ? <AdminWorkspace data={data} update={update} branch={adminBranch} user={session ? session.name : "VISIONPOS Admin"} role={session ? session.role : "Admin"} rights={session ? (session.rights || []) : null} sessionToken={session?.sessionToken || ""} online={online} onSyncNow={runSync} onSyncAll={syncAllCloudSessions} onCleanReset={cleanReset} maintenance={maintenance} onRefreshMaintenance={refreshMaintenance} onRunMaintenance={runMaintenance} environment={environmentInfo} onRefreshEnvironment={() => refreshEnvironment({ session: true })} deviceTheme={deviceTheme} onDeviceThemeChange={selectDeviceTheme} />
-            : <CloudDataRecovery title="Restoring admin workspace" message="Your workspace will open after the latest cloud data is verified." syncError={syncError} onSync={() => recoverCloudData({ workspace: true })} onSignOut={signOutSession} />)}
+            : <CloudDataRecovery title={supervisor ? "Restoring Cape Town workspace" : "Restoring admin workspace"} message={supervisor ? "Sync to load the Cape Town branch. If it is still missing, check your branch access with an administrator." : "Your workspace will open after the latest cloud data is verified."} syncError={syncError} onSync={() => recoverCloudData({ workspace: true })} onSignOut={signOutSession} />)}
         </div>
       </div>
     </div>
@@ -9739,7 +9742,7 @@ function AdminLogin({ onBack, onSignedIn, supervisor = false }) {
         const emp = accountToSession(cloud.account, "");
         if (supervisor && !canOpenSupervisorWorkspace(emp)) {
           await logoutSessionToken(cloud.sessionToken);
-          setErr("Sign in with a supervisor, manager, or administrator account.");
+          setErr("Sign in with a management account that has access to Cape Town.");
           return;
         }
         if (emp) emp.sessionToken = cloud.sessionToken;
@@ -19278,7 +19281,7 @@ function ExternalStockLoansTab({ data, update, branch, actor, lockBranch = false
           </div>
         </div>
         <div className="external-stock-filter-field external-stock-filter-branch">
-          <label className="label">Branch<select className="select" disabled={lockBranch} value={ledgerBranchId} onChange={(event) => setLedgerBranchId(event.target.value)}><option value="">All branches</option>{data.branches.filter((entry) => entry.active !== false).map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></label>
+          {!lockBranch && <label className="label">Branch<select className="select" value={ledgerBranchId} onChange={(event) => setLedgerBranchId(event.target.value)}><option value="">All branches</option>{data.branches.filter((entry) => entry.active !== false).map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></label>}
         </div>
         <div className="external-stock-filter-field">
           <span className="external-stock-filter-caption">Issued date</span>
@@ -19295,7 +19298,7 @@ function ExternalStockLoansTab({ data, update, branch, actor, lockBranch = false
       <div className="section-title"><ClipboardCheck /> Lend stock</div>
       <div className="sub external-stock-card-sub">Record stock issued to an outside shop.</div>
       <div className="external-stock-form">
-        <label className="label">Branch<select className="select" disabled={lockBranch} value={branchId} onChange={(event) => { setBranchId(event.target.value); setSavedBorrowerId(""); setLines([]); }}><option value="">Choose branch</option>{data.branches.filter((entry) => entry.active !== false).map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></label>
+        {!lockBranch && <label className="label">Branch<select className="select" value={branchId} onChange={(event) => { setBranchId(event.target.value); setSavedBorrowerId(""); setLines([]); }}><option value="">Choose branch</option>{data.branches.filter((entry) => entry.active !== false).map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></label>}
         <label className="label">Saved outside shop<select className="select" value={savedBorrowerId} onChange={(event) => { const selected = savedBorrowers.find((entry) => entry.id === event.target.value); setSavedBorrowerId(event.target.value); if (selected) { setBorrowerName(selected.name); setBorrowerContact(selected.contact); } }}><option value="">New shop or select saved</option>{savedBorrowers.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}{entry.contact ? ` — ${entry.contact}` : ""}</option>)}</select></label>
         <label className="label">Outside shop<input className="input" value={borrowerName} onChange={(event) => { setBorrowerName(event.target.value); setSavedBorrowerId(""); }} placeholder="Shop name" /></label>
         <label className="label">Contact person<input className="input" value={borrowerContact} onChange={(event) => setBorrowerContact(event.target.value)} placeholder="Person's name" required /></label>
@@ -19315,7 +19318,7 @@ function ExternalStockLoansTab({ data, update, branch, actor, lockBranch = false
       <div className="section-title"><ShoppingBag /> Receive borrowed stock</div>
       <div className="sub external-stock-card-sub">Creates a normal purchase at the last buying price.</div>
       <div className="external-stock-form">
-        <label className="label">Branch<select className="select" disabled={lockBranch} value={receiptBranchId} onChange={(event) => { setReceiptBranchId(event.target.value); setReceiptLines([]); setReceiptProductId(""); setReceiptSearch(""); }}><option value="">Choose branch</option>{data.branches.filter((entry) => entry.active !== false).map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></label>
+        {!lockBranch && <label className="label">Branch<select className="select" value={receiptBranchId} onChange={(event) => { setReceiptBranchId(event.target.value); setReceiptLines([]); setReceiptProductId(""); setReceiptSearch(""); }}><option value="">Choose branch</option>{data.branches.filter((entry) => entry.active !== false).map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></label>}
         <label className="label">Saved outside shop<select className="select" value="" onChange={(event) => { const selected = savedExternalSuppliers.find((entry) => entry.id === event.target.value); if (selected) { setReceiptSupplierName(selected.name); setReceiptContact(selected.contact); } }}><option value="">New shop or select saved</option>{savedExternalSuppliers.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}{entry.contact ? ` — ${entry.contact}` : ""}</option>)}</select></label>
         <label className="label">Outside shop<input className="input" value={receiptSupplierName} onChange={(event) => setReceiptSupplierName(event.target.value)} placeholder="Shop name" /></label>
         <label className="label">Contact person<input className="input" value={receiptContact} onChange={(event) => setReceiptContact(event.target.value)} placeholder="Person's name" required /></label>
@@ -23627,9 +23630,9 @@ function MpesaTransactionsTab({ data, branch, onNavigate, onClearInvoice, allowA
 
       <div className="mpesa-ledger-toolbar">
         <label className="mpesa-ledger-search"><span>Payer, phone, code or receipt</span><Search /><input className="input" value={search} onChange={(event) => updateSearch(event.target.value)} placeholder="Name, phone ending, code or receipt" maxLength={80} /></label>
-        <label className="mpesa-branch-filter"><span>Branch</span><select className="select" value={selectedBranchId} disabled={!allowAllBranches} onChange={(event) => { setBranchScope(event.target.value); setOffset(0); }}>
+        {!onClearInvoice && <label className="mpesa-branch-filter"><span>Branch</span><select className="select" value={selectedBranchId} disabled={!allowAllBranches} onChange={(event) => { setBranchScope(event.target.value); setOffset(0); }}>
           {(data?.branches || []).filter((item) => allowAllBranches || item.id === branch?.id).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-        </select></label>
+        </select></label>}
         <label className="mpesa-status-filter"><span>Status</span><select className="select" value={status} onChange={(event) => updateStatus(event.target.value)}><option value="all">All</option><option value="received">Received</option><option value="available">Available</option><option value="partial">Partly used</option><option value="allocated">Used</option><option value="funding">Stock funding</option><option value="reversed">Reversed</option></select></label>
         <div className="mpesa-time-mode" aria-label="Transaction time filter mode">
           <button type="button" className={timeFilterMode === "specific" ? "active" : ""} onClick={() => { setTimeFilterMode("specific"); setOffset(0); }}>Specific minute</button>
@@ -23938,10 +23941,10 @@ function MpesaInvoiceAuditTab({ data, branch, onNavigate, lockBranch = false }) 
     ]} />
 
     <section className="audit-controls" aria-label="Audit scope">
-      <label><span>Branch</span><select className="select" disabled={lockBranch} value={branchScope} onChange={(event) => { setBranchScope(event.target.value); setBusinessDaySelection("current"); }}>
+      {!lockBranch && <label><span>Branch</span><select className="select" value={branchScope} onChange={(event) => { setBranchScope(event.target.value); setBusinessDaySelection("current"); }}>
         {dateMode !== "business" ? <option value="all">All branches</option> : null}
         {branches.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
-      </select></label>
+      </select></label>}
       <div className="audit-date-modes" aria-label="Audit date filter">
         <button type="button" className={dateMode === "business" ? "active" : ""} onClick={() => switchDateMode("business")}><Clock3 /> Business day</button>
         <button type="button" className={dateMode === "range" ? "active" : ""} onClick={() => switchDateMode("range")}><CalendarDays /> Date range</button>
