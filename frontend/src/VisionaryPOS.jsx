@@ -18346,6 +18346,7 @@ function BranchesTab({ data, update, canToggle }) {
     <div className="branchwrap">
       <div>
         <PageHead title="Branches" sub="Set up shops, managers and status." />
+        <CapeTownAppLinks />
         {branchStatusError && <div className="formerr" role="alert">{branchStatusError}</div>}
         <div className="addpanel">
           <div className="grid2">
@@ -24264,8 +24265,7 @@ function KopokopoSandboxTest({ data }) {
   );
 }
 
-function SettingsTab({ data, update, isAdmin, deviceTheme, onDeviceThemeChange }) {
-  const s = data.settings; const set = (patch) => update((d) => ({ ...d, settings: { ...d.settings, ...patch } }));
+function CapeTownAppLinks() {
   const [appLinkFeedback, setAppLinkFeedback] = useState("");
   const handleAppLink = async (app, url, share) => {
     setAppLinkFeedback("");
@@ -24281,7 +24281,6 @@ function SettingsTab({ data, update, isAdmin, deviceTheme, onDeviceThemeChange }
     }
   };
   return (
-    <div><PageHead title="Settings" sub="Store-wide configuration." />
       <section className="addpanel">
         <h2 className="section-title">Cape Town app links</h2>
         <div className="grid2">
@@ -24301,6 +24300,14 @@ function SettingsTab({ data, update, isAdmin, deviceTheme, onDeviceThemeChange }
         </div>
         <div role="status" className="sub">{appLinkFeedback}</div>
       </section>
+  );
+}
+
+function SettingsTab({ data, update, isAdmin, deviceTheme, onDeviceThemeChange }) {
+  const s = data.settings; const set = (patch) => update((d) => ({ ...d, settings: { ...d.settings, ...patch } }));
+  return (
+    <div><PageHead title="Settings" sub="Store-wide configuration." />
+      <CapeTownAppLinks />
       <div className="addpanel"><div className="grid2">
         <div><label className="label">Store name</label><input className="input" value={s.store} onChange={(e) => set({ store: e.target.value })} /></div>
         <div><label className="label">Currency</label><select className="select" value={s.currency} onChange={(e) => set({ currency: e.target.value })}><option value="KES">KES — Kenyan Shilling</option><option value="$">USD — US Dollar</option></select></div></div>
