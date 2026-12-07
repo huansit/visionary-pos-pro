@@ -13562,7 +13562,6 @@ function InvoiceRow({ inv, products, cur, voidInfo, selected, onToggle, onOpen, 
       <td className="amt">{fmt(out, cur)}</td>
       <td>
         {showStatus ? <span className={"ist " + displayClass}>{displayStatus}</span> : null}
-        {voidStatus === "pending" && <button type="button" className="invoice-settle-action" onClick={(event) => { event.stopPropagation(); onOpen(); }}><ClipboardCheck /> Review void</button>}
         {onSettle && out > 0 && voidStatus !== "pending" && voidStatus !== "approved" ? <button type="button" className="invoice-settle-action" onClick={(event) => { event.stopPropagation(); onSettle?.(); }}><CreditCard /> Settle</button> : null}
         {voidStatus === "rejected" ? <div className="mt2">Void request rejected</div> : null}
       </td>
@@ -13598,7 +13597,6 @@ function InvoiceMobileCard({ inv, products, cur, voidInfo, selected, onToggle, o
         <span className={out > 0 ? "due" : ""}><small>Balance</small><b>{fmt(out, cur)}</b></span>
         <span><small>Cashier</small><b>{invoiceCashierName(inv) || "Unknown"}</b></span>
       </div>
-      {voidStatus === "pending" && <footer><button type="button" className="invoice-settle-action" onClick={(event) => { event.stopPropagation(); onOpen(); }}><ClipboardCheck /> Review void</button></footer>}
       {onSettle && out > 0 && voidStatus !== "pending" && voidStatus !== "approved" ? <footer><button type="button" className="invoice-settle-action" onClick={(event) => { event.stopPropagation(); onSettle?.(); }}><CreditCard /> Settle</button></footer> : null}
     </article>
   );
@@ -13659,6 +13657,7 @@ function InvoiceDetailModal({ inv, data, update, cur, user, initialMpesaCode = "
   const [saved, setSaved] = useState(false);
   const voidInfo = invoiceVoidState(data, live.id);
   const voidPending = voidInfo.status === "pending";
+  const compactSettlement = settlementOnly && !voidPending;
   const voidApproved = voidInfo.status === "approved";
   const out = voidApproved ? 0 : invOutstanding(live);
   const status = voidApproved ? "voided" : invStatus(live);
@@ -14176,16 +14175,16 @@ function InvoiceDetailModal({ inv, data, update, cur, user, initialMpesaCode = "
   const saveNote = () => { update((d) => ({ ...d, invoices: d.invoices.map((x) => x.id === live.id ? { ...x, trackingNote: tnote.trim(), synced: false } : x) })); setSaved(true); };
   return (
     <div className="scrim" onClick={onClose}>
-      <div className={`modal settlement-modal invoice-detail-modal${settlementOnly ? " quick-settlement-modal" : ""}`} onClick={(e) => e.stopPropagation()}>
+      <div className={`modal settlement-modal invoice-detail-modal${compactSettlement ? " quick-settlement-modal" : ""}`} onClick={(e) => e.stopPropagation()}>
         <div className="modal-head invoice-detail-head">
           <div className="invoice-detail-heading">
-            <div className="sub">{voidPending ? "Void request review" : settlementOnly ? "Quick settlement" : "Invoice settlement"}</div>
+            <div className="sub">{compactSettlement ? "Quick settlement" : "Invoice settlement"}</div>
             <div className="invoice-detail-title-row">
               <div className="title">{live.number || live.receiptNo}</div>
-              <span className={"ist " + (voidPending ? "debt" : status)}>{voidPending ? "Void pending" : status}</span>
+              <span className={"ist " + status}>{status}</span>
               {live.carriedOver ? <span className="invoice-carried">Carried over</span> : null}
             </div>
-            {!settlementOnly ? <div className="invoice-detail-meta">
+            {!compactSettlement ? <div className="invoice-detail-meta">
               <span><small>Customer</small><b>{live.customerName || "Walk-in"}</b></span>
               <span><small>Cashier</small><b>{invoiceCashierName(live) || "Unknown cashier"}</b></span>
               <span><small>Issued</small><b>{dt(live.ts)}</b></span>
@@ -14220,7 +14219,7 @@ function InvoiceDetailModal({ inv, data, update, cur, user, initialMpesaCode = "
               <button className="btn btn-primary" disabled={savingVoid} onClick={() => decideVoid("approved")}><Check /> Approve void</button>
             </div>
             <div className="mt2">Approval voids the invoice and restores its item quantities. It does not create a payment.</div>
-            </> : <div className="notice">Ask an admin to enable Invoice clearing and Approve voids for this account, then sign out and back in.</div>}
+            </> : <div className="mt2">Approval requires Invoice clearing and Approve voids.</div>}
           </div>
         ) : !settlementOnly && voidApproved ? (
           <div className="notice void-decision approved">
