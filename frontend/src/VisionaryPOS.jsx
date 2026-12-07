@@ -11440,7 +11440,7 @@ function AdminWorkspace({ data, update, branch, user, role, rights, sessionToken
       case "users": return <UsersTab data={data} update={update} isAdmin={isAdmin} />;
       case "terminals": return <TerminalsTab data={data} isAdmin={isAdmin} branch={branch} online={online} onSyncAll={onSyncAll} onRunMaintenance={onRunMaintenance} />;
       case "environment": return <EnvironmentTab data={data} environment={environment} role={role} onRefresh={onRefreshEnvironment} />;
-      case "settings": return <SettingsTab data={data} update={update} isAdmin={isAdmin} onCleanReset={onCleanReset} deviceTheme={deviceTheme} onDeviceThemeChange={onDeviceThemeChange} />;
+      case "settings": return <SettingsTab data={data} update={update} isAdmin={isAdmin} environmentMode={normalizeEnvironmentMode(environment?.mode || data?.settings?.environmentMode || "test")} onCleanReset={onCleanReset} deviceTheme={deviceTheme} onDeviceThemeChange={onDeviceThemeChange} />;
       default: return <DashboardTab data={data} update={update} branch={branch} online={online} maintenance={maintenance} onSyncAll={onSyncAll} onRefreshMaintenance={onRefreshMaintenance} onRunMaintenance={onRunMaintenance} onOpenPayments={openDebtPayments} />;
     }
   };
@@ -13618,7 +13618,8 @@ function PesapalSandboxCheckout({ invoiceId }) {
     }
   };
   const createCheckout = () => run(async () => {
-    setCheckout(await authApi("/api/sync/pesapal-sandbox/checkout", { invoiceId, email }, { session: true }));
+    const target = invoiceId ? { invoiceId } : { testCheckout: true };
+    setCheckout(await authApi("/api/sync/pesapal-sandbox/checkout", { ...target, email }, { session: true }));
   });
   const checkStatus = () => run(async () => {
     const result = await authGet("/api/sync/pesapal-sandbox/status/" + encodeURIComponent(checkout.trackingId), { session: true });
@@ -13640,7 +13641,7 @@ function PesapalSandboxCheckout({ invoiceId }) {
         <a className="btn btn-primary" href={checkout.checkoutUrl} target="_blank" rel="noreferrer">Open Pesapal test checkout</a>
         <button type="button" className="btn" disabled={busy} onClick={checkStatus}>Check Pesapal status</button>
       </>}
-      <p className="sub">Sandbox payments leave the invoice balance unchanged.</p>
+      <p className="sub">{invoiceId ? "Sandbox payments leave the invoice balance unchanged." : "Test a KES 100 checkout without creating an invoice."}</p>
       {message && <div className="notice" role="status">{message}</div>}
     </div>
   </details>;
@@ -24403,11 +24404,12 @@ function CapeTownAppLinks() {
   );
 }
 
-function SettingsTab({ data, update, isAdmin, deviceTheme, onDeviceThemeChange }) {
+function SettingsTab({ data, update, isAdmin, environmentMode, deviceTheme, onDeviceThemeChange }) {
   const s = data.settings; const set = (patch) => update((d) => ({ ...d, settings: { ...d.settings, ...patch } }));
   return (
     <div><PageHead title="Settings" sub="Store-wide configuration." />
       <CapeTownAppLinks />
+      {isAdmin && environmentMode === "test" && <section className="addpanel"><PesapalSandboxCheckout /></section>}
       <div className="addpanel"><div className="grid2">
         <div><label className="label">Store name</label><input className="input" value={s.store} onChange={(e) => set({ store: e.target.value })} /></div>
         <div><label className="label">Currency</label><select className="select" value={s.currency} onChange={(e) => set({ currency: e.target.value })}><option value="KES">KES — Kenyan Shilling</option><option value="$">USD — US Dollar</option></select></div></div>

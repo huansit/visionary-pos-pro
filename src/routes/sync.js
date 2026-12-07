@@ -626,10 +626,15 @@ router.post("/pesapal-sandbox/register-ipn", requireOwnerOrAdmin, async (_req, r
 router.post("/pesapal-sandbox/checkout", requireOwnerOrAdmin, async (req, res) => {
   const invoiceId = String(req.body?.invoiceId || "").trim();
   const email = String(req.body?.email || "").trim();
-  if (!invoiceId || email.length > 254 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+  const testCheckout = req.body?.testCheckout === true && !invoiceId;
+  if ((!invoiceId && !testCheckout) || email.length > 254 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
     return res.status(400).json({ error: "invoice_id_and_test_email_required" });
   }
   try {
+    if (testCheckout) {
+      const amountCents = 10000;
+      return res.json({ ...await createPesapalSandboxCheckout({ amountCents, email }), amountCents });
+    }
     const invoiceResult = await q("SELECT payload FROM events WHERE id = $1 AND type = 'invoice' AND branch_id = 'b_cpt'", [invoiceId]);
     if (!invoiceResult.rows[0]) return res.status(404).json({ error: "cape_town_invoice_not_found" });
     const invoice = recordPayload(invoiceResult.rows[0].payload);
