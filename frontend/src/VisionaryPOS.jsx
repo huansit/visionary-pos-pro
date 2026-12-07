@@ -16,6 +16,7 @@ import { invoiceRecoveryTimestamp, invoiceWasEverCarriedOver } from "./admin/cre
 import { buildMpesaInvoiceAudit } from "./admin/mpesaInvoiceAudit.js";
 import { reconcileInvoicePaymentState } from "./admin/invoicePaymentReconciliation.js";
 import { invoiceIsVoidedFromData, invoiceVoidStateFromData } from "./admin/invoiceVoidState.js";
+import { canSupervisorApproveVoids, SUPERVISOR_VOID_RIGHTS_CONFIGURED } from "./admin/supervisorVoidRights.js";
 import { applyApprovedInvoiceLineVoids } from "./admin/invoiceLineVoidReconciliation.js";
 import {
   activeQuickInventoryDraft,
@@ -11185,9 +11186,11 @@ const SUPERVISOR_RIGHTS = [
 
 function supervisorAppRights(value) {
   const rights = rightsList(value);
-  if (rights.includes(SUPERVISOR_RIGHTS_MARKER)) return rights;
-  return SUPERVISOR_SECTIONS.filter(({ legacyRight }) => !legacyRight || rights.includes(legacyRight))
-    .map(({ id }) => "supervisor_" + id);
+  const appRights = rights.includes(SUPERVISOR_RIGHTS_MARKER) ? rights
+    : SUPERVISOR_SECTIONS.filter(({ legacyRight }) => !legacyRight || rights.includes(legacyRight))
+      .map(({ id }) => "supervisor_" + id);
+  return canSupervisorApproveVoids(rights) && !appRights.includes("supervisor_voids")
+    ? [...appRights, "supervisor_voids"] : appRights;
 }
 
 function SupervisorWorkspace({ data, update, branch, user, onSyncNow, online, syncing, syncLabel, environmentMode }) {
@@ -12249,7 +12252,7 @@ function InvoicesTab({ data, update, branch, user, initialCashier = "all", initi
 
       {eod && (branch.active !== false || eod.mode === "view") && <EndOfDayModal data={data} update={update} branch={branch} user={user} doc={eod.doc} onClose={() => setEod(null)} />}
       {branch.active !== false && quickSettlement && <InvoiceDetailModal inv={quickSettlement} data={data} update={update} cur={cur} user={user} initialMpesaCode={readyMpesaCode} settlementOnly onClose={() => setQuickSettlement(null)} />}
-      {detail && <InvoiceDetailModal inv={detail} data={data} update={update} cur={cur} user={user} pesapalSandbox={environmentMode === "test"} settlementOnly={Boolean(focusedView)} initialMpesaCode={readyMpesaCode} onReprint={(live) => setReceipt(live)} onClose={() => setDetail(null)} />}
+      {detail && <InvoiceDetailModal inv={detail} data={data} update={update} cur={cur} user={user} pesapalSandbox={environmentMode === "test"} settlementOnly={Boolean(focusedView)} showFullDetails initialMpesaCode={readyMpesaCode} onReprint={(live) => setReceipt(live)} onClose={() => setDetail(null)} />}
       {receipt && <InvoiceReceipt inv={receipt} cur={cur} store={branchForInvoice(receipt).name} location={branchForInvoice(receipt).location} till={branchForInvoice(receipt).mpesaTill || data.settings.mpesaTill} environmentMode={environmentMode} onClose={() => setReceipt(null)} />}
     </div>
   );
@@ -13650,14 +13653,13 @@ function PesapalSandboxCheckout({ invoiceId }) {
   </details>;
 }
 
-function InvoiceDetailModal({ inv, data, update, cur, user, initialMpesaCode = "", settlementOnly = false, pesapalSandbox = false, onReprint, onClose }) {
+function InvoiceDetailModal({ inv, data, update, cur, user, initialMpesaCode = "", settlementOnly = false, showFullDetails = false, pesapalSandbox = false, onReprint, onClose }) {
   const live = data.invoices.find((x) => x.id === inv.id) || inv;
   const cashDepositAudit = useInvoiceCashDepositAudit(live);
   const [tnote, setTnote] = useState(live.trackingNote || "");
   const [saved, setSaved] = useState(false);
   const voidInfo = invoiceVoidState(data, live.id);
   const voidPending = voidInfo.status === "pending";
-  const compactSettlement = settlementOnly && !voidPending;
   const voidApproved = voidInfo.status === "approved";
   const out = voidApproved ? 0 : invOutstanding(live);
   const status = voidApproved ? "voided" : invStatus(live);
@@ -13859,8 +13861,9 @@ function InvoiceDetailModal({ inv, data, update, cur, user, initialMpesaCode = "
   const [voidError, setVoidError] = useState("");
   const [savingVoid, setSavingVoid] = useState(false);
   const canApproveVoids = isSupervisorRole(user)
-    ? live.branchId === "b_cpt" && hasRight(user.rights, "supervisor_invoices") && hasRight(user.rights, "supervisor_voids")
+    ? live.branchId === "b_cpt" && canSupervisorApproveVoids(rightsList(user.rights))
     : ["owner", "admin", "manager"].includes(String(user?.role || "").toLowerCase()) || !settlementOnly;
+  const compactSettlement = settlementOnly && !voidPending && !(showFullDetails && canApproveVoids);
   const [lineVoidIndex, setLineVoidIndex] = useState("");
   const [lineVoidQty, setLineVoidQty] = useState("1");
   const [lineVoidReason, setLineVoidReason] = useState("");
@@ -14199,7 +14202,7 @@ function InvoiceDetailModal({ inv, data, update, cur, user, initialMpesaCode = "
           <div><span>Paid</span><b>{fmt(live.paidCents || 0, cur)}</b></div>
           <div className="due"><span>Balance</span><b>{fmt(out, cur)}</b></div>
         </div>
-        {!settlementOnly && live.lineVoided ? <div className="notice void-decision approved"><b>Item voided</b></div> : null}
+        {!compactSettlement && live.lineVoided ? <div className="notice void-decision approved"><b>Item voided</b></div> : null}
 
         {voidPending ? (
           <div className="void-review-box">
@@ -14398,7 +14401,7 @@ function InvoiceDetailModal({ inv, data, update, cur, user, initialMpesaCode = "
           </div>
         ) : null}
 
-        {!settlementOnly && <>
+        {!compactSettlement && <>
         <details className="invoice-detail-disclosure invoice-items-disclosure">
           <summary><span>Invoice items <b>{items.length}</b></span><ChevronDown /></summary>
           {items.length ? (
@@ -14459,12 +14462,12 @@ function InvoiceDetailModal({ inv, data, update, cur, user, initialMpesaCode = "
         </details>
 
         <div className="invoice-detail-footer">
-          <button className="btn btn-ghost" disabled={!cashDepositAudit.loaded} onClick={() => onReprint({
+          {onReprint && <button className="btn btn-ghost" disabled={!cashDepositAudit.loaded} onClick={() => onReprint({
             ...live,
             items,
             cashDepositOffsets: cashDepositAudit.offsets,
             cashDepositAuditLoaded: true,
-          })}><Printer /> {cashDepositAudit.loading ? "Loading audit..." : "Reprint receipt"}</button>
+          })}><Printer /> {cashDepositAudit.loading ? "Loading audit..." : "Reprint receipt"}</button>}
         </div>
         </>}
       </div>
@@ -22069,7 +22072,7 @@ const RIGHTS = [
 ];
 const ROLE_RIGHTS = {
   Cashier: ["sell", "customers"],
-  Supervisor: [SUPERVISOR_RIGHTS_MARKER, ...SUPERVISOR_RIGHTS.map(({ id }) => id)],
+  Supervisor: [SUPERVISOR_RIGHTS_MARKER, SUPERVISOR_VOID_RIGHTS_CONFIGURED, ...SUPERVISOR_RIGHTS.map(({ id }) => id)],
   Manager: ["sell", "invoices", "customers", "products", "stock", "purchases", "transfers", "suppliers", "cash", "expenses", "approve_expenses", "financials", "branches", "documents"],
 };
 // Strong password: ≥8 chars, with uppercase, lowercase, a number, and a special character.

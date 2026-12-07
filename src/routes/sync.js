@@ -2,6 +2,7 @@ import { branchBusinessDays } from "../services/branchBusinessDays.js";
 import { branchPayloadIsEnabled, branchOperationsEnabled } from "../branchOperations.js";
 import { applyApprovedInvoiceLineVoids } from "../../frontend/src/admin/invoiceLineVoidReconciliation.js";
 import { businessDateValue } from "../../frontend/src/admin/businessTime.js";
+import { canSupervisorApproveVoids } from "../../frontend/src/admin/supervisorVoidRights.js";
 import { Router } from "express";
 import { createHash, randomUUID } from "node:crypto";
 import { isMySql, isPgMem, pool, q, serverNow } from "../db.js";
@@ -41,7 +42,7 @@ function requireVoidDecisionAccess(account, branchId) {
   if (role !== "supervisor") return;
   const rights = Array.isArray(account.rights) ? account.rights : account.rights?.rights;
   if (branchId !== "b_cpt" || (account.branchId && account.branchId !== branchId)
-    || !rights?.includes("supervisor_invoices") || !rights?.includes("supervisor_voids")) {
+    || !canSupervisorApproveVoids(rights)) {
     throw syncEventError("supervisor_void_permission_required");
   }
 }

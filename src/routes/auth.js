@@ -8,6 +8,7 @@ import { ensureEnvironmentSchema, getActiveEnvironmentMode, sameEnvironment } fr
 import { signDeviceToken, verifyDeviceToken } from "../token.js";
 import { generateCode, normalizeTarget, sendPasswordResetEmail, sendVerificationCode, validTarget } from "../verification.js";
 import { branchPayloadIsEnabled } from "../branchOperations.js";
+import { SUPERVISOR_VOID_RIGHTS_CONFIGURED } from "../../frontend/src/admin/supervisorVoidRights.js";
 
 const router = Router();
 const ROUNDS = parseInt(process.env.BCRYPT_ROUNDS || "12", 10);
@@ -1235,6 +1236,7 @@ router.post("/users/:id/supervisor-rights", requireOwnerOrAdmin, async (req, res
     const rights = { ...row.rights, role: account.role, rights: [...new Set([
       ...prior.filter((right) => right !== "supervisor_app_rights" && !allowed.has(right)),
       "supervisor_app_rights",
+      SUPERVISOR_VOID_RIGHTS_CONFIGURED,
       ...selected,
     ])] };
     await q("UPDATE credentials SET rights = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2", [rights, row.id]);
