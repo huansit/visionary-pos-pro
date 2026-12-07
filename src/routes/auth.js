@@ -1218,7 +1218,7 @@ router.get("/users", requireAdminOrSupervisor, async (_req, res) => {
 });
 
 router.post("/users/:id/supervisor-rights", requireOwnerOrAdmin, async (req, res) => {
-  const allowed = new Set(["supervisor_invoices", "supervisor_audit", "supervisor_stock", "supervisor_externalLoans", "supervisor_mpesa", "supervisor_close"]);
+  const allowed = new Set(["supervisor_invoices", "supervisor_audit", "supervisor_stock", "supervisor_externalLoans", "supervisor_mpesa", "supervisor_close", "supervisor_voids"]);
   const selected = req.body?.rights;
   if (!Array.isArray(selected) || selected.some((right) => !allowed.has(right))) {
     return res.status(400).json({ error: "invalid_supervisor_rights" });

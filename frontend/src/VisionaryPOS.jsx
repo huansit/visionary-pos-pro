@@ -11178,7 +11178,10 @@ const SUPERVISOR_SECTIONS = [
   { id: "close", label: "End of day", icon: Clock3, legacyRight: "invoices" },
 ];
 const SUPERVISOR_RIGHTS_MARKER = "supervisor_app_rights";
-const SUPERVISOR_RIGHTS = SUPERVISOR_SECTIONS.map(({ id, label }) => ({ id: "supervisor_" + id, label }));
+const SUPERVISOR_RIGHTS = [
+  ...SUPERVISOR_SECTIONS.map(({ id, label }) => ({ id: "supervisor_" + id, label })),
+  { id: "supervisor_voids", label: "Approve voids (requires Invoice clearing)" },
+];
 
 function supervisorAppRights(value) {
   const rights = rightsList(value);
@@ -13853,6 +13856,10 @@ function InvoiceDetailModal({ inv, data, update, cur, user, initialMpesaCode = "
   const isFullPayment = out > 0 && paymentCents === out;
   const [decisionReason, setDecisionReason] = useState("");
   const [voidError, setVoidError] = useState("");
+  const [savingVoid, setSavingVoid] = useState(false);
+  const canApproveVoids = isSupervisorRole(user)
+    ? live.branchId === "b_cpt" && hasRight(user.rights, "supervisor_invoices") && hasRight(user.rights, "supervisor_voids")
+    : ["owner", "admin", "manager"].includes(String(user?.role || "").toLowerCase()) || !settlementOnly;
   const [lineVoidIndex, setLineVoidIndex] = useState("");
   const [lineVoidQty, setLineVoidQty] = useState("1");
   const [lineVoidReason, setLineVoidReason] = useState("");
@@ -14077,8 +14084,8 @@ function InvoiceDetailModal({ inv, data, update, cur, user, initialMpesaCode = "
       setWritingOff(false);
     }
   };
-  const decideVoid = (decision) => {
-    if (!voidInfo.request || voidInfo.status !== "pending") return;
+  const decideVoid = async (decision) => {
+    if (!canApproveVoids || savingVoid || !voidInfo.request || voidInfo.status !== "pending") return;
     const reason = decisionReason.trim();
     if (decision === "rejected" && !reason) {
       setVoidError("Enter a reason before rejecting the void request.");
@@ -14090,15 +14097,24 @@ function InvoiceDetailModal({ inv, data, update, cur, user, initialMpesaCode = "
       branchId: live.branchId, decision, reason, decidedBy: actorName,
       decidedByName: actorName, decidedAt: ts, ts, synced: false,
     };
-    update((d) => ({
-      ...d,
-      invoiceVoidDecisions: [entry, ...(d.invoiceVoidDecisions || [])],
-    }));
     setVoidError("");
+    setSavingVoid(true);
+    try {
+      const event = eventFromRecord("invoiceVoidDecisions", entry, data);
+      const result = await publishSyncEvents([event], data, { management: true });
+      update((current) => mergeSyncEvents(current, [{ ...event, serverTs: result.serverTs?.[event.id] }]), { skipSync: true });
+    } catch (error) {
+      setVoidError(error?.message === "supervisor_void_permission_required"
+        ? "Ask an admin to enable Invoice clearing and Approve voids for this account."
+        : "The void decision could not be saved. Sync the invoice and try again.");
+    } finally {
+      setSavingVoid(false);
+    }
   };
   const selectedLine = items.find((item) => String(item.lineIndex) === String(lineVoidIndex));
   const selectedLineState = selectedLine ? invoiceLineVoidState(data, live.id, selectedLine.lineIndex) : null;
   const voidLineItem = async () => {
+    if (!canApproveVoids) return;
     const qty = Math.floor(Number(lineVoidQty || 0));
     if (!selectedLine || qty <= 0 || qty > Number(selectedLine.qty || 0)) {
       setLineVoidError("Choose an item and a quantity available on this invoice.");
@@ -14184,7 +14200,7 @@ function InvoiceDetailModal({ inv, data, update, cur, user, initialMpesaCode = "
         </div>
         {!settlementOnly && live.lineVoided ? <div className="notice void-decision approved"><b>Item voided</b></div> : null}
 
-        {!settlementOnly && voidPending ? (
+        {voidPending && canApproveVoids ? (
           <div className="void-review-box">
             <div className="section-title" style={{ marginTop: 0 }}><AlertCircle /> Void approval required</div>
             <div className="void-review-meta">
@@ -14197,8 +14213,8 @@ function InvoiceDetailModal({ inv, data, update, cur, user, initialMpesaCode = "
               onChange={(e) => { setDecisionReason(e.target.value); setVoidError(""); }} />
             {voidError ? <div className="formerr">{voidError}</div> : null}
             <div className="grid2">
-              <button className="btn btn-ghost" onClick={() => decideVoid("rejected")}><X /> Reject request</button>
-              <button className="btn btn-primary" onClick={() => decideVoid("approved")}><Check /> Approve void</button>
+              <button className="btn btn-ghost" disabled={savingVoid} onClick={() => decideVoid("rejected")}><X /> Reject request</button>
+              <button className="btn btn-primary" disabled={savingVoid} onClick={() => decideVoid("approved")}><Check /> Approve void</button>
             </div>
             <div className="mt2">Approval voids the invoice and restores its item quantities. It does not create a payment.</div>
           </div>
@@ -14391,7 +14407,7 @@ function InvoiceDetailModal({ inv, data, update, cur, user, initialMpesaCode = "
           ) : <div className="invoice-detail-empty">No itemised lines recorded.</div>}
         </details>
 
-        {!voidApproved && items.length ? <details className="invoice-detail-disclosure">
+        {canApproveVoids && !voidApproved && items.length ? <details className="invoice-detail-disclosure">
           <summary><span>Void item</span><ChevronDown /></summary>
           <div className="invoice-detail-note-form">
             <label><span>Item</span><select className="select" value={lineVoidIndex} onChange={(event) => { const line = items.find((item) => String(item.lineIndex) === event.target.value); setLineVoidIndex(event.target.value); setLineVoidQty(line ? String(Math.min(1, Number(line.qty || 1))) : "1"); setLineVoidError(""); }}>

@@ -35,6 +35,17 @@ function syncRole(account = {}) {
   return String(account.role || account.kind || account.rights?.role || "").toLowerCase();
 }
 
+function requireVoidDecisionAccess(account, branchId) {
+  const role = syncRole(account);
+  if (!MANAGEMENT_SYNC_ROLES.has(role)) throw syncEventError("supervisor_authorization_required");
+  if (role !== "supervisor") return;
+  const rights = Array.isArray(account.rights) ? account.rights : account.rights?.rights;
+  if (branchId !== "b_cpt" || (account.branchId && account.branchId !== branchId)
+    || !rights?.includes("supervisor_invoices") || !rights?.includes("supervisor_voids")) {
+    throw syncEventError("supervisor_void_permission_required");
+  }
+}
+
 function syncActorId(req) {
   return req.deviceId || (req.account?.id ? `session:${req.account.id}` : "unknown");
 }
@@ -2393,7 +2404,7 @@ async function processInvoiceVoidEvent(client, ev, type, req, deviceId, ts) {
   const requestId = String(payload.requestId || "").trim();
   const decision = String(payload.decision || "").trim().toLowerCase();
   if (!requestId) throw syncEventError("void_request_id_required");
-  if (!req.account || !MANAGEMENT_SYNC_ROLES.has(syncRole(req.account))) throw syncEventError("supervisor_authorization_required");
+  requireVoidDecisionAccess(req.account || {}, invoiceBranchId);
   if (!["approved", "rejected"].includes(decision)) throw syncEventError("void_decision_invalid");
   const request = state.requests.find((row) => row.id === requestId);
   if (!request) throw syncEventError("void_request_not_found");
@@ -2814,7 +2825,7 @@ async function processInvoiceLineVoidEvent(client, ev, type, req, deviceId, ts) 
   const requestId = String(payload.requestId || "").trim();
   const decision = String(payload.decision || "").trim().toLowerCase();
   if (!requestId || !["approved", "rejected"].includes(decision)) throw syncEventError("void_decision_invalid");
-  if (!req.account || !MANAGEMENT_SYNC_ROLES.has(syncRole(req.account))) throw syncEventError("supervisor_authorization_required");
+  requireVoidDecisionAccess(req.account || {}, invoiceBranchId);
   const request = requests.find((row) => row.id === requestId);
   if (!request || decidedRequestIds.has(requestId)) throw syncEventError("invoice_line_void_already_decided");
   const requestQty = Number(request.payload?.qty || 0);
