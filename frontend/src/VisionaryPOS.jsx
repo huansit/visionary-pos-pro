@@ -9672,7 +9672,7 @@ function PinScreen({ employees, branchId, onAdmin, onSuccess }) {
         <div className="disp">{"•".repeat(pin.length)}</div>
         <button className="arrow" onClick={submit} disabled={pin.length !== 4} aria-label="Sign in"><ArrowRight /></button>
       </div>
-      <div className="authforgot" onClick={onAdmin}>Admin / Supervisor sign-in</div>
+      <div className="authforgot" onClick={onAdmin}>Admin login</div>
       <div className="field" style={{ margin: "12px 0 0" }}>
         <button className="btn btn-primary" disabled={fpBusy} onClick={scanFingerprint}><Fingerprint /> {fpBusy ? "Scanning..." : "Scan Fingerprint"}</button>
       </div>
@@ -9961,7 +9961,7 @@ function AdminLogin({ onBack, onSignedIn, supervisor = false }) {
   return (
     <AuthShellV3 supervisor={supervisor}>
       <div className="authform admin-authform">
-        <div className="authpanel-title">{supervisor ? "Cape Town Supervisor" : "Admin / Supervisor sign-in"}</div>
+        <div className="authpanel-title">{supervisor ? "Cape Town Supervisor" : "Admin login"}</div>
         <div className="authpanel-sub">{supervisor ? "Sign in with your VisionPOS staff account." : "Access the web portal for management, reports, inventory, and branch operations."}</div>
         <div className="field" style={{ marginTop: 0 }}><label className="label">Email or phone</label><div className={"input-wrap" + (focusField === "email" ? " kbfocus" : "")}><Mail className="lead" />
           <input className="input lead" type="text" placeholder="you@store.com or 0712345678" value={email} disabled={codeRequired} aria-readonly={codeRequired} tabIndex={codeRequired ? -1 : undefined} onFocus={() => setFocusField("email")} onChange={(e) => { setEmail(e.target.value); setErr(""); resetCodeStep(); }} onKeyDown={(e) => e.key === "Enter" && submit()} /></div></div>
