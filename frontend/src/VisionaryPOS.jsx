@@ -8689,6 +8689,10 @@ function CapeTownMpesaReceipts({ token, businessDays, dayClosedAt, lastAllocated
 
 const CAPE_TOWN_SUPERVISOR_BRANCH_ID = "b_cpt";
 
+function isSupervisorRole(account) {
+  return String(account?.role || "").trim().toLowerCase() === "supervisor";
+}
+
 function canOpenSupervisorWorkspace(account) {
   return ["owner", "admin", "manager", "supervisor"].includes(String(account?.role || "").toLowerCase())
     && account?.kind !== "cashier"
@@ -8785,6 +8789,10 @@ function VisionPOSWorkspace({ supervisor = false }) {
       try {
         const active = await cloudSession(savedSession.sessionToken);
         const restored = accountToSession(active.account, supervisor ? "" : loaded.settings.activeBranchId);
+        if (!supervisor && restored?.status === "active" && isSupervisorRole(restored)) {
+          window.location.replace("/cape-town-supervisor/");
+          return;
+        }
         if (restored?.status === "active" && (!supervisor || canOpenSupervisorWorkspace(restored))) {
           if (restored.kind === "cashier" && !hasRegisteredTerminal) {
             await clearSessionState();
@@ -9358,7 +9366,13 @@ function VisionPOSWorkspace({ supervisor = false }) {
   if (view === "pin" || view === "adminLogin") {
     return (<div className={"vpos auth-root" + themeCls}><style>{css}</style><div className="authstage">
       {view === "pin" && terminalLoginAvailable && <PinScreen employees={data.employees} branchId={data.settings.activeBranchId} onAdmin={() => setView("adminLogin")} onSuccess={(e) => signInSession("register", e)} />}
-      {(view === "adminLogin" || (view === "pin" && !terminalLoginAvailable)) && <AdminLogin supervisor={supervisor} onBack={terminalLoginAvailable ? () => setView("pin") : null} onSignedIn={(emp) => {
+      {(view === "adminLogin" || (view === "pin" && !terminalLoginAvailable)) && <AdminLogin supervisor={supervisor} onBack={terminalLoginAvailable ? () => setView("pin") : null} onSignedIn={async (emp) => {
+        if (!supervisor && isSupervisorRole(emp)) {
+          const signedInAt = now();
+          await saveSessionState({ view: "admin", employeeId: emp.id, role: emp.role, sessionToken: emp.sessionToken, ts: signedInAt, lastActivityAt: signedInAt });
+          window.location.replace("/cape-town-supervisor/");
+          return;
+        }
         setRestoringWorkspace(true);
         signInSession("admin", emp || null);
         if (emp?.branchId) selectAdminBranch(emp.branchId);
@@ -9422,7 +9436,7 @@ function VisionPOSWorkspace({ supervisor = false }) {
             ? <CloudDataRecovery title="Loading current workspace" message="Your latest cloud workspace is being verified before opening." loading={syncing || !syncError} syncError={syncing ? "" : syncError} onSync={() => recoverCloudData({ workspace: true })} onSignOut={signOutSession} />
             : adminBranch && supervisor && canOpenSupervisorWorkspace(session)
             ? <SupervisorWorkspace data={data} update={update} branch={adminBranch} user={session} onSyncNow={runSync} online={online} syncing={syncing} syncLabel={syncLabel} environmentMode={activeEnvironmentMode} />
-            : adminBranch && !supervisor
+            : adminBranch && !supervisor && !isSupervisorRole(session)
             ? <AdminWorkspace data={data} update={update} branch={adminBranch} user={session ? session.name : "VISIONPOS Admin"} role={session ? session.role : "Admin"} rights={session ? (session.rights || []) : null} sessionToken={session?.sessionToken || ""} online={online} onSyncNow={runSync} onSyncAll={syncAllCloudSessions} onCleanReset={cleanReset} maintenance={maintenance} onRefreshMaintenance={refreshMaintenance} onRunMaintenance={runMaintenance} environment={environmentInfo} onRefreshEnvironment={() => refreshEnvironment({ session: true })} deviceTheme={deviceTheme} onDeviceThemeChange={selectDeviceTheme} />
             : <CloudDataRecovery title={supervisor ? "Restoring Cape Town workspace" : "Restoring admin workspace"} message={supervisor ? "Sync to load the Cape Town branch. If it is still missing, check your branch access with an administrator." : "Your workspace will open after the latest cloud data is verified."} syncError={syncError} onSync={() => recoverCloudData({ workspace: true })} onSignOut={signOutSession} />)}
         </div>
@@ -18991,6 +19005,7 @@ function BorrowingTab({ data, update, approver, approverRole }) {
   );
 }
 function ExternalStockLoansTab({ data, update, branch, actor, lockBranch = false }) {
+  const [loanAction, setLoanAction] = useState("");
   const [branchId, setBranchId] = useState(branch.id);
   const [borrowerName, setBorrowerName] = useState("");
   const [borrowerContact, setBorrowerContact] = useState("");
@@ -19291,7 +19306,7 @@ function ExternalStockLoansTab({ data, update, branch, actor, lockBranch = false
     downloadFile(`visionary-external-stock-ledger-${todayStr()}.csv`, [headers, ...rows].map((row) => row.map(csvEscape).join(",")).join("\n"), "text/csv;charset=utf-8");
   };
 
-  return <div className="fade external-stock-page">
+  return <div className={`fade external-stock-page${lockBranch ? " external-stock-compact" : ""}`}>
     <PageHead title="External shop stock" sub="Auditable stock lent to, or borrowed from, outside shops. It never becomes sales or cashier debt." />
     <section className="panel external-stock-filters">
       <div className="external-stock-filter-head"><div><div className="title">Loan ledger</div><div className="sub">Filter the branch loan register.</div></div>{(filter !== "open" || ledgerDirection !== "all" || ledgerBranchId !== branch.id || ledgerDateFrom || ledgerDateTo) && <button type="button" className="btn xs btn-ghost" onClick={() => { setFilter("open"); setLedgerDirection("all"); setLedgerBranchId(branch.id); setLedgerDateFrom(""); setLedgerDateTo(""); }}><X /> Clear</button>}</div>
@@ -19308,9 +19323,9 @@ function ExternalStockLoansTab({ data, update, branch, actor, lockBranch = false
             {[['open', `Pending${pendingLoanCount ? ` (${pendingLoanCount})` : ""}`], ['returned', 'Returned'], ['all', 'All records']].map(([id, label]) => <button type="button" key={id} className={filter === id ? "active" : ""} onClick={() => setFilter(id)}>{label}</button>)}
           </div>
         </div>
-        <div className="external-stock-filter-field external-stock-filter-branch">
+        {!lockBranch && <div className="external-stock-filter-field external-stock-filter-branch">
           {!lockBranch && <label className="label">Branch<select className="select" value={ledgerBranchId} onChange={(event) => setLedgerBranchId(event.target.value)}><option value="">All branches</option>{data.branches.filter((entry) => entry.active !== false).map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></label>}
-        </div>
+        </div>}
         <div className="external-stock-filter-field">
           <span className="external-stock-filter-caption">Issued date</span>
           <div className="external-stock-date-range">
@@ -19321,8 +19336,12 @@ function ExternalStockLoansTab({ data, update, branch, actor, lockBranch = false
       </div>
     </section>
     {pendingLoanCount > 0 && <div className="alert error" style={{ marginBottom: 14 }}><AlertCircle />{pendingLoanCount} outside-shop loan{pendingLoanCount === 1 ? " is" : "s are"} still pending return in the selected ledger view.</div>}
-    <div className="external-stock-workspace">
-    <section className="panel external-stock-card">
+    {lockBranch && <div className="external-stock-action-cards" role="group" aria-label="Record external stock">
+      <button type="button" className="btn" aria-expanded={loanAction === "lend"} aria-controls="external-stock-lend" onClick={() => setLoanAction(loanAction === "lend" ? "" : "lend")}><ClipboardCheck /> Lend stock</button>
+      <button type="button" className="btn" aria-expanded={loanAction === "borrow"} aria-controls="external-stock-borrow" onClick={() => setLoanAction(loanAction === "borrow" ? "" : "borrow")}><ShoppingBag /> Borrow stock</button>
+    </div>}
+    <div className="external-stock-workspace" hidden={lockBranch && !loanAction}>
+    <section id="external-stock-lend" className="panel external-stock-card" hidden={lockBranch && loanAction !== "lend"}>
       <div className="section-title"><ClipboardCheck /> Lend stock</div>
       <div className="sub external-stock-card-sub">Record stock issued to an outside shop.</div>
       <div className="external-stock-form">
@@ -19342,7 +19361,7 @@ function ExternalStockLoansTab({ data, update, branch, actor, lockBranch = false
       {notice && <div className="notice external-stock-message">{notice}</div>}
       <div className="external-stock-action"><button type="button" className="btn btn-primary" disabled={saving || !lines.length} onClick={issueLoan}><ArrowRight /> {saving ? "Saving…" : "Record loan"}</button></div>
     </section>
-    <section className="panel external-stock-card">
+    <section id="external-stock-borrow" className="panel external-stock-card" hidden={lockBranch && loanAction !== "borrow"}>
       <div className="section-title"><ShoppingBag /> Receive borrowed stock</div>
       <div className="sub external-stock-card-sub">Creates a normal purchase at the last buying price.</div>
       <div className="external-stock-form">
@@ -24242,8 +24261,41 @@ function KopokopoSandboxTest({ data }) {
 
 function SettingsTab({ data, update, isAdmin, deviceTheme, onDeviceThemeChange }) {
   const s = data.settings; const set = (patch) => update((d) => ({ ...d, settings: { ...d.settings, ...patch } }));
+  const [appLinkFeedback, setAppLinkFeedback] = useState("");
+  const handleAppLink = async (app, url, share) => {
+    setAppLinkFeedback("");
+    try {
+      if (share) {
+        await navigator.share({ title: app, url });
+      } else {
+        await navigator.clipboard.writeText(url);
+        setAppLinkFeedback(`${app} link copied.`);
+      }
+    } catch (error) {
+      if (error?.name !== "AbortError") setAppLinkFeedback(`Select the ${app} URL to copy it manually.`);
+    }
+  };
   return (
     <div><PageHead title="Settings" sub="Store-wide configuration." />
+      <section className="addpanel">
+        <h2 className="section-title">Cape Town app links</h2>
+        <div className="grid2">
+          {[
+            ["Cape Town Cashier", "/cape-town-cashier/"],
+            ["Cape Town Supervisor", "/cape-town-supervisor/"],
+          ].map(([app, path]) => {
+            const url = new URL(path, window.location.origin).href;
+            return <div key={path} style={{ minWidth: 0 }}>
+              <label className="label">{app}<input className="input" value={url} readOnly onFocus={(event) => event.currentTarget.select()} /></label>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 8 }}>
+                <button type="button" className="btn xs" aria-label={`Copy ${app} link`} onClick={() => handleAppLink(app, url, false)}>Copy link</button>
+                {typeof navigator.share === "function" && <button type="button" className="btn xs" aria-label={`Share ${app} link`} onClick={() => handleAppLink(app, url, true)}>Share</button>}
+              </div>
+            </div>;
+          })}
+        </div>
+        <div role="status" className="sub">{appLinkFeedback}</div>
+      </section>
       <div className="addpanel"><div className="grid2">
         <div><label className="label">Store name</label><input className="input" value={s.store} onChange={(e) => set({ store: e.target.value })} /></div>
         <div><label className="label">Currency</label><select className="select" value={s.currency} onChange={(e) => set({ currency: e.target.value })}><option value="KES">KES — Kenyan Shilling</option><option value="$">USD — US Dollar</option></select></div></div>
