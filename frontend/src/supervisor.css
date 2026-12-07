@@ -94,3 +94,86 @@
     font-size: .85rem;
   }
 }
+
+.supervisor-sync .supervisor-workspace-select {
+  display: none;
+}
+@media (max-width: 760px) {
+  .supervisor-workspace .supervisor-nav {
+    display: none;
+  }
+  .supervisor-workspace .supervisor-sync {
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+  .supervisor-workspace .supervisor-sync .supervisor-workspace-select {
+    display: block;
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 44px;
+    font-size: 15px;
+  }
+  .supervisor-sync .supervisor-sync-status {
+    font-size: 12px;
+  }
+  .supervisor-sync .supervisor-sync-button {
+    flex: 0 0 44px;
+    min-height: 44px;
+    padding: 0;
+  }
+  .supervisor-sync-button > span {
+    display: none;
+  }
+  .supervisor-workspace .supervisor-invoices > .page-h {
+    display: none;
+  }
+  .supervisor-workspace .supervisor-invoices .invoice-compact-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .supervisor-workspace .supervisor-invoices .invoice-primary-filters {
+    grid-template-columns: minmax(0, 1fr) minmax(100px, 33%);
+    align-items: end;
+  }
+  .supervisor-workspace .supervisor-invoices .invoice-primary-filters .settlesearch {
+    grid-column: 1;
+  }
+  .supervisor-workspace .supervisor-invoices:not(.mobile-filters-open) :is(.invoice-cashier-filter, .invoice-service-filter) {
+    display: none;
+  }
+  .supervisor-workspace .supervisor-invoices:not(.mobile-filters-open) .invoice-filter-panel {
+    display: none;
+  }
+  .supervisor-workspace .supervisor-invoices .invoice-results-scroll {
+    min-width: 0;
+  }
+  .supervisor-invoice-receipts {
+    grid-row: 1;
+    min-width: 0;
+  }
+  .supervisor-invoice-receipts summary {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 44px;
+    padding: 6px 10px;
+    border: 1px solid var(--border-soft);
+    border-radius: 8px;
+    background: var(--surface);
+    font-weight: 700;
+    cursor: pointer;
+    list-style: none;
+  }
+  .supervisor-invoice-receipts summary::-webkit-details-marker {
+    display: none;
+  }
+  .supervisor-invoice-receipts summary svg {
+    width: 16px;
+    height: 16px;
+  }
+  .supervisor-invoice-receipts summary svg:last-child {
+    margin-inline-start: auto;
+  }
+  .supervisor-invoice-receipts[open] summary svg:last-child {
+    transform: rotate(180deg);
+  }
+}

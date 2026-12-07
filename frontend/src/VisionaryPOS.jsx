@@ -11167,10 +11167,14 @@ function SupervisorWorkspace({ data, update, branch, user, onSyncNow, online, sy
   const invoiceWorkspace = active === "invoices" || active === "close";
   return <main className="supervisor-workspace" ref={rootRef}>
     <div className="supervisor-sync">
-      <span role="status">{syncLabel}</span>
-      <button type="button" className="btn sm btn-ghost" disabled={!online || syncing}
+      <select className="select supervisor-workspace-select" aria-label="Choose supervisor workspace"
+        value={active} onChange={(event) => setSelection(event.target.value)}>
+        {sections.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+      </select>
+      <span className="supervisor-sync-status" role="status">{syncLabel}</span>
+      <button type="button" className="btn sm btn-ghost supervisor-sync-button" aria-label="Sync now" title={syncLabel} disabled={!online || syncing}
         onClick={() => onSyncNow({ force: true, source: "resume" })}>
-        <RefreshCw aria-hidden="true" /> Sync now
+        <RefreshCw aria-hidden="true" /> <span>Sync now</span>
       </button>
     </div>
     <nav className="supervisor-nav" aria-label="Supervisor workspaces">
@@ -11640,7 +11644,7 @@ function invoiceCanBeWrittenOff(data, invoice) {
 function InvoicesTab({ data, update, branch, user, initialCashier = "all", initialFilter = "all", environmentMode = "test", onOpenDebtPayments, focusedView }) {
   const cur = data.settings.currency;
   const timeZone = normalizeBusinessTimeZone(data.settings.timeZone);
-  const [filter, setFilter] = useState(initialFilter), [query, setQuery] = useState(""), [sortMode, setSortMode] = useState("oldest");
+  const [filter, setFilter] = useState(initialFilter), [query, setQuery] = useState(""), [sortMode, setSortMode] = useState("newest");
   const [workspaceView, setWorkspaceView] = useState(focusedView || "invoices");
   const [closeSort, setCloseSort] = useState("newest");
   const [cashierFilter, setCashierFilter] = useState(initialCashier);
@@ -11989,11 +11993,11 @@ function InvoicesTab({ data, update, branch, user, initialCashier = "all", initi
     filter !== "open",
     cashierFilter !== "all",
     serviceFilter !== "all",
-    sortMode !== "oldest",
+    sortMode !== "newest",
     hasCustomDateRange || businessDayFilter !== "current",
   ].filter(Boolean).length;
   const secondaryInvoiceFilterCount = [
-    sortMode !== "oldest",
+    sortMode !== "newest",
     hasCustomDateRange || businessDayFilter !== "current",
   ].filter(Boolean).length;
   const switchInvoiceWorkspace = (nextView) => {
@@ -12001,6 +12005,15 @@ function InvoicesTab({ data, update, branch, user, initialCashier = "all", initi
     setEod(null);
     setMobileFiltersOpen(false);
   };
+  const compactSupervisorInvoices = focusedView === "invoices";
+  const mobileFilterCount = compactSupervisorInvoices ? activeInvoiceFilterCount : secondaryInvoiceFilterCount;
+  const receiptRail = <MpesaSettlementRail
+    branch={branch}
+    timeZone={timeZone}
+    businessDayStart={branchSinceEndDay > 0 ? new Date(branchSinceEndDay + 1).toISOString() : currentBusinessDayStart}
+    readyCode={readyMpesaCode}
+    onUseCode={setReadyMpesaCode}
+  />;
   const canCloseCurrentBusinessDay = focusedView === "closes" || (!focusedView && workspaceView === "invoices" && businessDayFilter === "current" && !hasCustomDateRange);
   const reviewInventoryDebt = async (debt, decision) => {
     if (!debt || debtReviewingId) return;
@@ -12032,7 +12045,7 @@ function InvoicesTab({ data, update, branch, user, initialCashier = "all", initi
   };
 
   return (
-    <div className={"invoice-workspace" + (workspaceView === "invoices" ? " invoice-list-active" : "") + (workspaceView === "invoices" && mobileFiltersOpen ? " mobile-filters-open" : "")}>
+    <div className={"invoice-workspace" + (compactSupervisorInvoices ? " supervisor-invoices" : "") + (workspaceView === "invoices" ? " invoice-list-active" : "") + (workspaceView === "invoices" && mobileFiltersOpen ? " mobile-filters-open" : "")}>
       {branch.active === false && <div className="notice branch-disabled-history" role="status">
         <b>Branch Disabled</b> · {branch.name}
       </div>}
@@ -12073,7 +12086,7 @@ function InvoicesTab({ data, update, branch, user, initialCashier = "all", initi
 
         <div className="invoice-filter-toolbar">
         <div className="invoice-primary-filters" aria-label="Primary invoice filters">
-          <div className="settlesearch invoice-search-filter"><Search /><input className="input" placeholder="Search customer, product, barcode, phone, or receipt" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Search invoices" /></div>
+          <div className="settlesearch invoice-search-filter"><Search /><input className="input" placeholder={compactSupervisorInvoices ? "Search invoices" : "Search customer, product, barcode, phone, or receipt"} value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Search invoices" /></div>
           <label className="invoice-status-filter"><span>Invoice status</span><select className="select" value={filter} onChange={(e) => setFilter(e.target.value)} aria-label="Filter invoices by status">
             <option value="open">Open ({periodOpen.length})</option>
             <option value="partial">Partially paid ({periodPartialInvoices.length})</option>
@@ -12098,7 +12111,7 @@ function InvoicesTab({ data, update, branch, user, initialCashier = "all", initi
         </div>
 
         <button type="button" className="invoice-mobile-filter-toggle" aria-expanded={mobileFiltersOpen} onClick={() => setMobileFiltersOpen((value) => !value)}>
-          <span><SlidersHorizontal /> Dates & sort{secondaryInvoiceFilterCount > 0 ? <b>{secondaryInvoiceFilterCount}</b> : null}</span><ChevronDown />
+          <span><SlidersHorizontal /> {compactSupervisorInvoices ? "Filters" : "Dates & sort"}{mobileFilterCount > 0 ? <b>{mobileFilterCount}</b> : null}</span><ChevronDown />
         </button>
 
         <div className={"invoice-filter-panel" + (mobileFiltersOpen ? " open" : "")}>
@@ -12121,9 +12134,9 @@ function InvoicesTab({ data, update, branch, user, initialCashier = "all", initi
         </div>
 
         <div className="invoice-filter-grid simple">
-          <label className="invoice-sort-filter"><span>Sort</span><select className="select" value={sortMode} onChange={(e) => setSortMode(e.target.value)} aria-label="Sort invoices"><option value="oldest">Oldest first</option><option value="newest">Newest first</option></select></label>
+          <label className="invoice-sort-filter"><span>Sort</span><select className="select" value={sortMode} onChange={(e) => setSortMode(e.target.value)} aria-label="Sort invoices"><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select></label>
         </div>
-        {activeInvoiceFilterCount > 0 ? <button type="button" className="btn sm btn-ghost invoice-filter-clear" onClick={() => { setQuery(""); setFilter("all"); setCashierFilter("all"); setServiceFilter("all"); setSortMode("oldest"); setBusinessDayFilter("current"); setDateFrom(""); setDateTo(""); setMobileFiltersOpen(false); }}><X /> Clear filters</button> : null}
+        {activeInvoiceFilterCount > 0 ? <button type="button" className="btn sm btn-ghost invoice-filter-clear" onClick={() => { setQuery(""); setFilter("all"); setCashierFilter("all"); setServiceFilter("all"); setSortMode("newest"); setBusinessDayFilter("current"); setDateFrom(""); setDateTo(""); setMobileFiltersOpen(false); }}><X /> Clear filters</button> : null}
         </div>
         </div>
 
@@ -12154,13 +12167,12 @@ function InvoicesTab({ data, update, branch, user, initialCashier = "all", initi
             {hasMoreInvoices ? <button type="button" className="btn btn-ghost invoice-load-more" onClick={() => setVisibleInvoiceCount((count) => count + 40)}>Show 40 more invoices ({filtered.length - visibleInvoices.length} remaining)</button> : null}</>
           )}
         </div>
-        {branch.active !== false && <MpesaSettlementRail
-          branch={branch}
-          timeZone={timeZone}
-          businessDayStart={branchSinceEndDay > 0 ? new Date(branchSinceEndDay + 1).toISOString() : currentBusinessDayStart}
-          readyCode={readyMpesaCode}
-          onUseCode={setReadyMpesaCode}
-        />}
+        {branch.active !== false && (compactSupervisorInvoices && mobileInvoiceLayout
+          ? <details className="supervisor-invoice-receipts">
+              <summary><Smartphone aria-hidden="true" /> M-Pesa receipts <ChevronDown aria-hidden="true" /></summary>
+              {receiptRail}
+            </details>
+          : receiptRail)}
         </div>
       </div>}
 
