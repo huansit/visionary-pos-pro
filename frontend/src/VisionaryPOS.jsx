@@ -13562,6 +13562,7 @@ function InvoiceRow({ inv, products, cur, voidInfo, selected, onToggle, onOpen, 
       <td className="amt">{fmt(out, cur)}</td>
       <td>
         {showStatus ? <span className={"ist " + displayClass}>{displayStatus}</span> : null}
+        {voidStatus === "pending" && <button type="button" className="invoice-settle-action" onClick={(event) => { event.stopPropagation(); onOpen(); }}><ClipboardCheck /> Review void</button>}
         {onSettle && out > 0 && voidStatus !== "pending" && voidStatus !== "approved" ? <button type="button" className="invoice-settle-action" onClick={(event) => { event.stopPropagation(); onSettle?.(); }}><CreditCard /> Settle</button> : null}
         {voidStatus === "rejected" ? <div className="mt2">Void request rejected</div> : null}
       </td>
@@ -13597,6 +13598,7 @@ function InvoiceMobileCard({ inv, products, cur, voidInfo, selected, onToggle, o
         <span className={out > 0 ? "due" : ""}><small>Balance</small><b>{fmt(out, cur)}</b></span>
         <span><small>Cashier</small><b>{invoiceCashierName(inv) || "Unknown"}</b></span>
       </div>
+      {voidStatus === "pending" && <footer><button type="button" className="invoice-settle-action" onClick={(event) => { event.stopPropagation(); onOpen(); }}><ClipboardCheck /> Review void</button></footer>}
       {onSettle && out > 0 && voidStatus !== "pending" && voidStatus !== "approved" ? <footer><button type="button" className="invoice-settle-action" onClick={(event) => { event.stopPropagation(); onSettle?.(); }}><CreditCard /> Settle</button></footer> : null}
     </article>
   );
@@ -14177,10 +14179,10 @@ function InvoiceDetailModal({ inv, data, update, cur, user, initialMpesaCode = "
       <div className={`modal settlement-modal invoice-detail-modal${settlementOnly ? " quick-settlement-modal" : ""}`} onClick={(e) => e.stopPropagation()}>
         <div className="modal-head invoice-detail-head">
           <div className="invoice-detail-heading">
-            <div className="sub">{settlementOnly ? "Quick settlement" : "Invoice settlement"}</div>
+            <div className="sub">{voidPending ? "Void request review" : settlementOnly ? "Quick settlement" : "Invoice settlement"}</div>
             <div className="invoice-detail-title-row">
               <div className="title">{live.number || live.receiptNo}</div>
-              <span className={"ist " + status}>{status}</span>
+              <span className={"ist " + (voidPending ? "debt" : status)}>{voidPending ? "Void pending" : status}</span>
               {live.carriedOver ? <span className="invoice-carried">Carried over</span> : null}
             </div>
             {!settlementOnly ? <div className="invoice-detail-meta">
@@ -14200,7 +14202,7 @@ function InvoiceDetailModal({ inv, data, update, cur, user, initialMpesaCode = "
         </div>
         {!settlementOnly && live.lineVoided ? <div className="notice void-decision approved"><b>Item voided</b></div> : null}
 
-        {voidPending && canApproveVoids ? (
+        {voidPending ? (
           <div className="void-review-box">
             <div className="section-title" style={{ marginTop: 0 }}><AlertCircle /> Void approval required</div>
             <div className="void-review-meta">
@@ -14208,6 +14210,7 @@ function InvoiceDetailModal({ inv, data, update, cur, user, initialMpesaCode = "
               <span>{dt(voidInfo.request.requestedAt || voidInfo.request.ts)}</span>
             </div>
             <div className="notice">Reason: {voidInfo.request.reason || "No reason supplied"}</div>
+            {canApproveVoids ? <>
             <textarea className="input" style={{ minHeight: 66, paddingTop: 10, resize: "vertical" }}
               placeholder="Decision note (required when rejecting)" value={decisionReason}
               onChange={(e) => { setDecisionReason(e.target.value); setVoidError(""); }} />
@@ -14217,6 +14220,7 @@ function InvoiceDetailModal({ inv, data, update, cur, user, initialMpesaCode = "
               <button className="btn btn-primary" disabled={savingVoid} onClick={() => decideVoid("approved")}><Check /> Approve void</button>
             </div>
             <div className="mt2">Approval voids the invoice and restores its item quantities. It does not create a payment.</div>
+            </> : <div className="notice">Ask an admin to enable Invoice clearing and Approve voids for this account, then sign out and back in.</div>}
           </div>
         ) : !settlementOnly && voidApproved ? (
           <div className="notice void-decision approved">
