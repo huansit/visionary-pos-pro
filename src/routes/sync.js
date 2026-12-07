@@ -6,6 +6,7 @@ import { Router } from "express";
 import { createHash, randomUUID } from "node:crypto";
 import { isMySql, isPgMem, pool, q, serverNow } from "../db.js";
 import { loadUserSession, requireDevice, requireOwnerOrAdmin } from "../auth.js";
+import { checkPesapalSandboxCheckout, createPesapalSandboxCheckout, pesapalSandboxEnabled, registerPesapalSandboxIpn } from "../services/pesapal.js";
 import { addRealtimeClient, getLatestRealtimeChange, getRealtimeVersion, publishSyncChange } from "../realtime.js";
 
 const router = Router();
@@ -605,6 +606,78 @@ async function capeTownInvoiceBalance(invoiceId, invoice, ledger, paymentLedger)
   const paidCents = Math.min(totalCents, Math.max(recordedPaid, payments));
   return { totalCents, paidCents };
 }
+
+function requirePesapalSandbox(_req, res, next) {
+  if (!pesapalSandboxEnabled()) return res.sendStatus(404);
+  next();
+}
+
+router.use("/pesapal-sandbox", requirePesapalSandbox);
+
+router.post("/pesapal-sandbox/register-ipn", requireOwnerOrAdmin, async (_req, res) => {
+  try {
+    const result = await registerPesapalSandboxIpn();
+    return res.json({ notificationId: result.ipn_id });
+  } catch {
+    return res.status(502).json({ error: "pesapal_sandbox_registration_failed" });
+  }
+});
+
+router.post("/pesapal-sandbox/checkout", requireOwnerOrAdmin, async (req, res) => {
+  const invoiceId = String(req.body?.invoiceId || "").trim();
+  const email = String(req.body?.email || "").trim();
+  if (!invoiceId || email.length > 254 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+    return res.status(400).json({ error: "invoice_id_and_test_email_required" });
+  }
+  try {
+    const invoiceResult = await q("SELECT payload FROM events WHERE id = $1 AND type = 'invoice' AND branch_id = 'b_cpt'", [invoiceId]);
+    if (!invoiceResult.rows[0]) return res.status(404).json({ error: "cape_town_invoice_not_found" });
+    const invoice = recordPayload(invoiceResult.rows[0].payload);
+    const related = (await q(
+      `SELECT id, type, payload FROM events WHERE branch_id = 'b_cpt'
+        AND type IN ('payment', 'paymentRelease', 'invoiceSettlement', 'invoiceWriteOff',
+          'invoiceVoidRequest', 'invoiceVoidDecision', 'invoiceLineVoidRequest', 'invoiceLineVoidDecision')
+        ORDER BY server_ts, id`
+    )).rows.map((row) => ({ ...row, payload: recordPayload(row.payload) }));
+    const ledger = related.filter(({ payload }) => (payload.invoiceId || payload.orderId) === invoiceId);
+    const voidState = await invoiceVoidState(null, invoiceId, ledger);
+    if (invoice.archived || voidState.approved || ["void", "voided", "cancelled", "canceled"].includes(String(invoice.status).toLowerCase())
+      || ledger.some(({ type }) => type === "invoiceWriteOff")) {
+      return res.status(409).json({ error: "invoice_unavailable_for_checkout" });
+    }
+    const { paidCents, totalCents } = await capeTownInvoiceBalance(invoiceId, invoice, ledger, {
+      byInvoice: new Map([[invoiceId, ledger]]),
+      releasedPaymentIds: releasedInvoicePaymentIds(related),
+    });
+    const amountCents = totalCents - paidCents;
+    if (!Number.isSafeInteger(amountCents) || amountCents <= 0) {
+      return res.status(409).json({ error: "invoice_has_no_balance" });
+    }
+    return res.json({ ...await createPesapalSandboxCheckout({ amountCents, email }), amountCents });
+  } catch (error) {
+    return res.status(502).json({ error: error.message === "pesapal_sandbox_not_configured" ? error.message : "pesapal_sandbox_checkout_failed" });
+  }
+});
+
+router.get("/pesapal-sandbox/status/:trackingId", requireOwnerOrAdmin, async (req, res) => {
+  if (!/^[a-z0-9-]{1,100}$/i.test(req.params.trackingId)) return res.sendStatus(400);
+  try {
+    const result = await checkPesapalSandboxCheckout(req.params.trackingId);
+    return res.json({ reference: result.merchant_reference, status: result.payment_status_description, amount: result.amount, currency: result.currency });
+  } catch {
+    return res.status(502).json({ error: "pesapal_sandbox_status_failed" });
+  }
+});
+
+router.post("/pesapal-sandbox/ipn", (req, res) => {
+  const { OrderTrackingId, OrderMerchantReference, OrderNotificationType } = req.body || {};
+  if (!OrderTrackingId || !OrderMerchantReference || !OrderNotificationType) return res.sendStatus(400);
+  return res.json({ orderNotificationType: OrderNotificationType, orderTrackingId: OrderTrackingId, orderMerchantReference: OrderMerchantReference, status: 200 });
+});
+
+router.get("/pesapal-sandbox/return", (_req, res) => {
+  res.type("text").send("Pesapal sandbox checkout returned. Go back to VisionPOS and check the transaction status.");
+});
 
 router.get("/emergency-cashier/sales", requireCapeTownCashierAccess, async (req, res, next) => {
   try {

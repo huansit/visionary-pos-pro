@@ -12246,7 +12246,7 @@ function InvoicesTab({ data, update, branch, user, initialCashier = "all", initi
 
       {eod && (branch.active !== false || eod.mode === "view") && <EndOfDayModal data={data} update={update} branch={branch} user={user} doc={eod.doc} onClose={() => setEod(null)} />}
       {branch.active !== false && quickSettlement && <InvoiceDetailModal inv={quickSettlement} data={data} update={update} cur={cur} user={user} initialMpesaCode={readyMpesaCode} settlementOnly onClose={() => setQuickSettlement(null)} />}
-      {detail && <InvoiceDetailModal inv={detail} data={data} update={update} cur={cur} user={user} settlementOnly={Boolean(focusedView)} initialMpesaCode={readyMpesaCode} onReprint={(live) => setReceipt(live)} onClose={() => setDetail(null)} />}
+      {detail && <InvoiceDetailModal inv={detail} data={data} update={update} cur={cur} user={user} pesapalSandbox={environmentMode === "test"} settlementOnly={Boolean(focusedView)} initialMpesaCode={readyMpesaCode} onReprint={(live) => setReceipt(live)} onClose={() => setDetail(null)} />}
       {receipt && <InvoiceReceipt inv={receipt} cur={cur} store={branchForInvoice(receipt).name} location={branchForInvoice(receipt).location} till={branchForInvoice(receipt).mpesaTill || data.settings.mpesaTill} environmentMode={environmentMode} onClose={() => setReceipt(null)} />}
     </div>
   );
@@ -13599,7 +13599,54 @@ function InvoiceMobileCard({ inv, products, cur, voidInfo, selected, onToggle, o
   );
 }
 
-function InvoiceDetailModal({ inv, data, update, cur, user, initialMpesaCode = "", settlementOnly = false, onReprint, onClose }) {
+function PesapalSandboxCheckout({ invoiceId }) {
+  const [email, setEmail] = useState("");
+  const [checkout, setCheckout] = useState(null);
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  const run = async (action) => {
+    setBusy(true);
+    setMessage("");
+    try {
+      await action();
+    } catch (error) {
+      setMessage(error?.message === "pesapal_sandbox_not_configured"
+        ? "The test server needs Pesapal sandbox credentials and an IPN ID."
+        : "Pesapal sandbox request failed. Check the test server configuration and try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const createCheckout = () => run(async () => {
+    setCheckout(await authApi("/api/sync/pesapal-sandbox/checkout", { invoiceId, email }, { session: true }));
+  });
+  const checkStatus = () => run(async () => {
+    const result = await authGet("/api/sync/pesapal-sandbox/status/" + encodeURIComponent(checkout.trackingId), { session: true });
+    const matches = result.reference === checkout.reference && result.currency === "KES"
+      && Math.round(Number(result.amount) * 100) === checkout.amountCents;
+    setMessage(matches ? `Pesapal status · ${result.status || "Pending"}` : "Pesapal returned a different reference, amount, or currency.");
+  });
+  const registerIpn = () => run(async () => {
+    const { notificationId } = await authApi("/api/sync/pesapal-sandbox/register-ipn", {}, { session: true });
+    setMessage(notificationId ? `Sandbox IPN ID · ${notificationId}` : "Pesapal did not return a sandbox IPN ID.");
+  });
+  return <details className="invoice-detail-disclosure">
+    <summary><span>Pesapal sandbox checkout</span><ChevronDown /></summary>
+    <div className="stk-request-form">
+      <label><span>Test billing email</span><input className="input" type="email" value={email} onChange={(event) => setEmail(event.target.value)} /></label>
+      <button type="button" className="btn btn-ghost" disabled={busy || !email.trim() || Boolean(checkout)} onClick={createCheckout}>Create test checkout</button>
+      {!checkout && <button type="button" className="btn btn-ghost" disabled={busy} onClick={registerIpn}>Register sandbox IPN</button>}
+      {checkout && <>
+        <a className="btn btn-primary" href={checkout.checkoutUrl} target="_blank" rel="noreferrer">Open Pesapal test checkout</a>
+        <button type="button" className="btn" disabled={busy} onClick={checkStatus}>Check Pesapal status</button>
+      </>}
+      <p className="sub">Sandbox payments leave the invoice balance unchanged.</p>
+      {message && <div className="notice" role="status">{message}</div>}
+    </div>
+  </details>;
+}
+
+function InvoiceDetailModal({ inv, data, update, cur, user, initialMpesaCode = "", settlementOnly = false, pesapalSandbox = false, onReprint, onClose }) {
   const live = data.invoices.find((x) => x.id === inv.id) || inv;
   const cashDepositAudit = useInvoiceCashDepositAudit(live);
   const [tnote, setTnote] = useState(live.trackingNote || "");
@@ -14222,6 +14269,8 @@ function InvoiceDetailModal({ inv, data, update, cur, user, initialMpesaCode = "
               </div>
             ) : null}
             {settlementMethod === "standard" ? <>
+            {pesapalSandbox && live.branchId === "b_cpt" && ["owner", "admin"].includes(String(user?.role || "").toLowerCase())
+              && <PesapalSandboxCheckout key={live.id} invoiceId={live.id} />}
             <details className="invoice-detail-disclosure stk-request-disclosure">
               <summary><span><Smartphone /> Send M-Pesa prompt</span><ChevronDown /></summary>
               <div className="stk-request-form">
