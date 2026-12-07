@@ -11170,20 +11170,30 @@ function InsightsTab({ data, online }) {
   );
 }
 const SUPERVISOR_SECTIONS = [
-  { id: "invoices", label: "Invoice clearing", icon: Receipt, right: "invoices" },
+  { id: "invoices", label: "Invoice clearing", icon: Receipt, legacyRight: "invoices" },
   { id: "audit", label: "Reconciliation audit", icon: ClipboardCheck },
-  { id: "stock", label: "Stock counts", icon: Boxes, right: "stock" },
-  { id: "externalLoans", label: "External loans", icon: ClipboardCheck, right: "stock" },
-  { id: "mpesa", label: "M-Pesa settlement", icon: Smartphone, right: "invoices" },
-  { id: "close", label: "End of day", icon: Clock3, right: "invoices" },
+  { id: "stock", label: "Stock counts & scanner", icon: Boxes, legacyRight: "stock" },
+  { id: "externalLoans", label: "External loans", icon: ClipboardCheck, legacyRight: "stock" },
+  { id: "mpesa", label: "M-Pesa settlement", icon: Smartphone, legacyRight: "invoices" },
+  { id: "close", label: "End of day", icon: Clock3, legacyRight: "invoices" },
 ];
+const SUPERVISOR_RIGHTS_MARKER = "supervisor_app_rights";
+const SUPERVISOR_RIGHTS = SUPERVISOR_SECTIONS.map(({ id, label }) => ({ id: "supervisor_" + id, label }));
+
+function supervisorAppRights(value) {
+  const rights = rightsList(value);
+  if (rights.includes(SUPERVISOR_RIGHTS_MARKER)) return rights;
+  return SUPERVISOR_SECTIONS.filter(({ legacyRight }) => !legacyRight || rights.includes(legacyRight))
+    .map(({ id }) => "supervisor_" + id);
+}
 
 function SupervisorWorkspace({ data, update, branch, user, onSyncNow, online, syncing, syncLabel, environmentMode }) {
   const [selection, setSelection] = useState("");
   const rootRef = useRef(null);
   const role = String(user.role).toLowerCase();
   const isAdmin = role === "owner" || role === "admin";
-  const sections = SUPERVISOR_SECTIONS.filter(({ right }) => isAdmin || !right || hasRight(user.rights, right));
+  const appRights = supervisorAppRights(user.rights);
+  const sections = SUPERVISOR_SECTIONS.filter(({ id }) => isAdmin || appRights.includes("supervisor_" + id));
   const active = sections.find(({ id }) => id === selection)?.id || sections[0]?.id;
   useLayoutEffect(() => {
     const shell = rootRef.current?.closest(".content");
@@ -11198,7 +11208,8 @@ function SupervisorWorkspace({ data, update, branch, user, onSyncNow, online, sy
   return <main className="supervisor-workspace" ref={rootRef}>
     <div className="supervisor-sync">
       <select className="select supervisor-workspace-select" aria-label="Choose supervisor workspace"
-        value={active} onChange={(event) => setSelection(event.target.value)}>
+        value={active || ""} disabled={!sections.length} onChange={(event) => setSelection(event.target.value)}>
+        {!sections.length && <option value="">No functions assigned</option>}
         {sections.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
       </select>
       <span className="supervisor-sync-status" role="status">{syncLabel}</span>
@@ -11215,6 +11226,7 @@ function SupervisorWorkspace({ data, update, branch, user, onSyncNow, online, sy
       )}
     </nav>
     <div key={branch.id + ":" + active} className="supervisor-content admincontent">
+      {!active && <div className="notice">Ask an administrator to assign your Supervisor app rights.</div>}
       {active === "stock" && (branch.active === false
         ? <div className="notice">{branch.name} is disabled for stock counts.</div>
         : <StockTab data={data} update={update} branch={branch} isAdmin={isAdmin} onSyncNow={onSyncNow} countsOnly />)}
@@ -11223,7 +11235,8 @@ function SupervisorWorkspace({ data, update, branch, user, onSyncNow, online, sy
         : <ExternalStockLoansTab data={data} update={update} branch={branch} actor={user} lockBranch />)}
       {invoiceWorkspace && <InvoicesTab data={data} update={update} branch={branch} user={user}
         initialFilter="open" environmentMode={environmentMode} focusedView={active === "close" ? "closes" : "invoices"} />}
-      {active === "mpesa" && <MpesaTransactionsTab data={data} branch={branch} onClearInvoice={() => setSelection("invoices")} />}
+      {active === "mpesa" && <MpesaTransactionsTab data={data} branch={branch} settlement
+        onClearInvoice={sections.some(({ id }) => id === "invoices") ? () => setSelection("invoices") : undefined} />}
       {active === "audit" && <MpesaInvoiceAuditTab data={data} branch={branch} lockBranch />}
     </div>
   </main>;
@@ -15279,11 +15292,12 @@ function StockTab({ data, update, branch, isAdmin, onNavigate, onSyncNow, onOpen
     const p = row.product;
     const matches = !term || p.name.toLowerCase().includes(term) || p.sku.toLowerCase().includes(term) || productMatchesBarcode(p, term) || productMatchesCatalog(p, countBarcode);
     if (!matches) return false;
+    if (filter === "fridge") return fullFridgeProducts.has(row.productId) || row.fridgeQty != null;
     if (filter === "uncounted") return row.countedQty === null;
     if (filter === "counted") return row.countedQty !== null;
     if (filter === "variance") return row.countedQty !== null && row.varianceQty !== 0;
     return true;
-  }).sort((a, b) => a.product.name.localeCompare(b.product.name)), [rows, term, countBarcode, filter]);
+  }).sort((a, b) => a.product.name.localeCompare(b.product.name)), [rows, term, countBarcode, filter, fullFridgeProducts]);
   const page = Math.min(countPage, Math.max(0, Math.ceil(visibleRows.length / pageSize) - 1));
   const pageRows = visibleRows.slice(page * pageSize, (page + 1) * pageSize);
   const visibleCountIds = visibleRows.map((row) => row.productId);
@@ -15948,7 +15962,7 @@ function StockTab({ data, update, branch, isAdmin, onNavigate, onSyncNow, onOpen
           {salesDuringCount > 0 && <div className="notice" style={{ marginBottom: 12 }}>Sales happened after the snapshot. Commit will reconcile final stock as counted minus sold since start.</div>}
           {externalLoanUnits > 0 && <div className="notice" style={{ marginBottom: 12 }}><ArrowLeftRight /> {externalLoanUnits} unit{externalLoanUnits === 1 ? " is" : "s are"} currently with outside shops. They are shown below and already excluded from physical branch stock; do not count them as a cashier shortage.</div>}
           <div className="cfilter">
-            {[["all", "All"], ["uncounted", "Uncounted"], ["counted", "Counted"], ["variance", "Variances"]].map(([k, l]) => <button key={k} className={"seg" + (filter === k ? " on" : "")} onClick={() => { setFilter(k); setCountPage(0); }}>{l}</button>)}
+            {[["all", "All"], ["fridge", "Fridge count"], ["uncounted", "Uncounted"], ["counted", "Counted"], ["variance", "Variances"]].map(([k, l]) => <button type="button" key={k} className={"seg" + (filter === k ? " on" : "")} aria-pressed={filter === k} onClick={() => { setFilter(k); setCountPage(0); }}>{l}</button>)}
             <span className="cfilthint">{visibleRows.length} matching · Enter saves and advances</span>
           </div>
           {isAdmin && session.status === "open" && <FridgeProductPicker products={rows.map((row) => row.product)}
@@ -15969,7 +15983,7 @@ function StockTab({ data, update, branch, isAdmin, onNavigate, onSyncNow, onOpen
                   <td data-count-label="Final"><div className="nm">{row.finalQty === null ? "-" : row.finalQty}</div>{row.soldSince > 0 && <div className="mt2">{row.soldSince} sold after snapshot</div>}</td>
                 </tr>
               ))}
-              {visibleRows.length === 0 && <tr><td colSpan="7"><div className="notice">No products match.</div></td></tr>}</tbody></table>
+              {visibleRows.length === 0 && <tr><td colSpan="7"><div className="notice">{filter === "fridge" ? "No fridge products match. Check the search or ask an admin to set up fridge products." : "No products match."}</div></td></tr>}</tbody></table>
           </div>
           <StockCountPager total={visibleRows.length} page={page} onPage={setCountPage} pageSize={pageSize} />
         </div>
@@ -16166,6 +16180,7 @@ function QuickInventoryTab({ data, update, branch, isAdmin, initialBranchId, onS
   const lockedSession = activeStockCountSession(data, bId);
   const draft = activeQuickInventoryDraft(data.stockCountSessions, bId);
   const [quickFridgeProducts, setQuickFridgeProducts] = useBranchFridgeProducts(data, update, bId);
+  const [fridgeOnly, setFridgeOnly] = useState(false);
   const counts = quickInventoryDraftCounts(draft);
   const draftItemsByProduct = new Map((draft?.items || []).map((item) => [item.productId, item]));
   const externalLoanQtyByProduct = useMemo(
@@ -16176,15 +16191,18 @@ function QuickInventoryTab({ data, update, branch, isAdmin, initialBranchId, onS
   const products = useMemo(() => sortProductsAZ(branchProductsUnique(data, bId).filter(productIsEnabled)), [data.products, bId]);
   const term = q.trim().toLowerCase();
   const countBarcode = term ? findBarcodeCatalogEntry(data, term) : null;
-  const matches = term ? products.filter((p) => (
+  const matchesSearch = (p) => (
     p.name.toLowerCase().includes(term)
     || p.sku.toLowerCase().includes(term)
     || productMatchesBarcode(p, term)
     || productMatchesCatalog(p, countBarcode)
-  )).slice(0, 60) : [];
+  );
+  const matches = term && !fridgeOnly ? products.filter(matchesSearch).slice(0, 60) : [];
   const selectedProducts = products.filter((p) => Object.prototype.hasOwnProperty.call(counts, p.id));
   const countProducts = products.filter((p) => Object.prototype.hasOwnProperty.call(counts, p.id) || quickFridgeProducts.has(p.id));
-  const displayedProducts = term
+  const displayedProducts = fridgeOnly
+    ? products.filter((p) => (quickFridgeProducts.has(p.id) || draftItemsByProduct.get(p.id)?.fridgeQty != null) && (!term || matchesSearch(p)))
+    : term
     ? [...countProducts, ...matches.filter((p) => !Object.prototype.hasOwnProperty.call(counts, p.id) && !quickFridgeProducts.has(p.id))]
     : countProducts;
   const displayedCountIds = displayedProducts.map((product) => product.id);
@@ -16491,13 +16509,17 @@ function QuickInventoryTab({ data, update, branch, isAdmin, initialBranchId, onS
           <button className="btn sm btn-primary" disabled={!!lockedSession || !selectedRows.length} onClick={applyCounts}><Check /> Apply selected counts</button>
         </div>
         {externalLoanUnits > 0 && <div className="notice" style={{ margin: "0 18px 12px" }}><ArrowLeftRight /> Products with outside shops are shown separately below and are not counted as cashier shortages.</div>}
+        <div className="cfilter">
+          <button type="button" className={"seg" + (!fridgeOnly ? " on" : "")} aria-pressed={!fridgeOnly} onClick={() => { setFridgeOnly(false); setCountPage(0); }}>All</button>
+          <button type="button" className={"seg" + (fridgeOnly ? " on" : "")} aria-pressed={fridgeOnly} onClick={() => { setFridgeOnly(true); setCountPage(0); }}>Fridge count</button>
+        </div>
         {isAdmin && !lockedSession && <FridgeProductPicker products={products} selected={quickFridgeProducts}
           setSelected={setQuickFridgeProducts} />}
         <div className="tablewrap mobile-count-list quick-count-list">
           <table className="table">
             <thead><tr><th>Product</th><th>Current</th><th>With shops</th><th style={{ width: 170 }}>Physical count</th><th>Difference</th><th style={{ width: 70 }}></th></tr></thead>
             <tbody>
-              {!displayedProducts.length && <tr><td colSpan="6"><div className="empty"><Search /><b>{term ? "No matching products" : "Search or scan a product to begin"}</b><span>Quick inventory changes only the products you count.</span></div></td></tr>}
+              {!displayedProducts.length && <tr><td colSpan="6"><div className="empty"><Search /><b>{fridgeOnly ? "No fridge products match" : term ? "No matching products" : "Search or scan a product to begin"}</b><span>{fridgeOnly ? "Check the search or ask an admin to set up fridge products." : "Quick inventory changes only the products you count."}</span></div></td></tr>}
               {pageProducts.map((p) => {
                 const selected = Object.prototype.hasOwnProperty.call(counts, p.id);
                 const current = liveStock(p);
@@ -21978,7 +22000,7 @@ const RIGHTS = [
 ];
 const ROLE_RIGHTS = {
   Cashier: ["sell", "customers"],
-  Supervisor: ["sell", "invoices", "customers", "stock", "transfers", "expenses", "documents"],
+  Supervisor: [SUPERVISOR_RIGHTS_MARKER, ...SUPERVISOR_RIGHTS.map(({ id }) => id)],
   Manager: ["sell", "invoices", "customers", "products", "stock", "purchases", "transfers", "suppliers", "cash", "expenses", "approve_expenses", "financials", "branches", "documents"],
 };
 // Strong password: ≥8 chars, with uppercase, lowercase, a number, and a special character.
@@ -22486,7 +22508,26 @@ function UsersTab({ data, update, isAdmin }) {
       setFpBusy(false);
     }
   };
-  const toggleRight = (id, r) => update((d) => ({ ...d, employees: d.employees.map((e) => { if (e.id !== id) return e; const cur = rightsList(e.rights); const rights = cur.includes(r) ? cur.filter((x) => x !== r) : [...cur, r]; return { ...e, rights, synced: false }; }) }));
+  const toggleRight = (id, r) => update((d) => ({ ...d, employees: d.employees.map((e) => {
+    if (e.id !== id) return e;
+    const cur = rightsList(e.rights);
+    const rights = cur.includes(r) ? cur.filter((x) => x !== r) : [...cur, r];
+    return { ...e, rights, synced: false };
+  }) }));
+  const [supervisorRightsError, setSupervisorRightsError] = useState("");
+  const saveSupervisorRights = async (employee, selected) => {
+    setSupervisorRightsError("");
+    setUserBusy(true);
+    try {
+      const rights = SUPERVISOR_RIGHTS.map(({ id }) => id).filter((id) => selected.includes(id));
+      const { user } = await authApi(`/api/auth/users/${encodeURIComponent(employee.id)}/supervisor-rights`, { rights }, { session: true });
+      update((d) => ({ ...d, employees: d.employees.map((e) => e.id === employee.id ? { ...e, ...user, synced: true } : e) }), { skipSync: true });
+    } catch (error) {
+      setSupervisorRightsError("Could not save Supervisor app rights. " + credentialMessage(error));
+    } finally {
+      setUserBusy(false);
+    }
+  };
   const bn = (id) => data.branches.find((b) => b.id === id)?.name || "—";
   const loadTerminals = async () => {
     setTerminalBusy(true);
@@ -22516,10 +22557,11 @@ function UsersTab({ data, update, isAdmin }) {
       setUserBusy(false);
     }
   };
-  const RightsGrid = ({ selected, onToggle, canUseTakeaway = false }) => {
-    const selectedRights = rightsList(selected);
-    return <div className="rights-grid">{RIGHTS.filter((r) => r.id !== "cape_town_takeaway" || canUseTakeaway).map((r) => { const on = selectedRights.includes(r.id); return (
-      <button key={r.id} type="button" className={"rightchip" + (on ? " on" : "")} aria-pressed={on} disabled={r.id === "cape_town_takeaway" && userBusy} onClick={() => onToggle(r.id)}>{on ? <Check /> : <Plus />} {r.label}</button>); })}</div>;
+  const RightsGrid = ({ selected, onToggle, supervisor = false, disabled = false, canUseTakeaway = false }) => {
+    const selectedRights = supervisor ? supervisorAppRights(selected) : rightsList(selected);
+    const options = supervisor ? SUPERVISOR_RIGHTS : RIGHTS.filter((r) => r.id !== "cape_town_takeaway" || canUseTakeaway);
+    return <div className="rights-grid">{options.map((r) => { const on = selectedRights.includes(r.id); return (
+      <button key={r.id} type="button" className={"rightchip" + (on ? " on" : "")} aria-pressed={on} disabled={disabled || (r.id === "cape_town_takeaway" && userBusy)} onClick={() => onToggle(r.id)}>{on ? <Check /> : <Plus />} {r.label}</button>); })}</div>;
   };
   return (
     <div><PageHead title="Users & Security" sub="Cashiers sign in with a PIN at their branch. Supervisors and managers sign in with email, password, and an email code." />
@@ -22570,14 +22612,14 @@ function UsersTab({ data, update, isAdmin }) {
               <div><label className="label">Emergency checkout PIN <span style={{ color: "var(--muted-2)", fontWeight: 500 }}>· optional</span></label><input className="input mono" type="password" inputMode="numeric" autoComplete="new-password" maxLength={4} value={f.pin} onChange={(e) => { setF({ ...f, pin: e.target.value.replace(/\D/g, "").slice(0, 4) }); setErr(""); }} placeholder="4 digits" /></div>
             </div>
           )}
-          <div className="field"><label className="label">Access rights <span style={{ color: "var(--muted-2)", fontWeight: 500 }}>· {f.rights.length} selected · defaults from role, tap to change</span></label>
-            <RightsGrid selected={f.rights} onToggle={toggleNew} canUseTakeaway={isAdmin && f.role === "Cashier" && f.branchId === "b_cpt"} /></div>
+          <div className="field"><label className="label">Access rights <span style={{ color: "var(--muted-2)", fontWeight: 500 }}>· {isSupervisorRole(f) ? SUPERVISOR_RIGHTS.filter(({ id }) => f.rights.includes(id)).length : f.rights.length} selected · defaults from role, tap to change</span></label>
+            <RightsGrid selected={f.rights} onToggle={toggleNew} supervisor={isSupervisorRole(f)} canUseTakeaway={isAdmin && f.role === "Cashier" && f.branchId === "b_cpt"} /></div>
           {err && <div className="alert"><AlertCircle />{err}</div>}
           <div style={{ display: "flex", gap: 10, marginTop: 16 }}><button className="btn btn-ghost" onClick={reset} disabled={userBusy}>Cancel</button><button className="btn btn-primary" onClick={add} disabled={userBusy || (f.role === "Cashier" && (terminalBusy || !selectedTerminal))}><Check /> {userBusy ? "Creating..." : "Create user"}</button></div></div>)}
       <div className="list">{visibleEmployees.map((e) => (
         <div key={e.id}>
           <div className={"row user-security-row" + (isActiveEmployee(e) ? "" : " disabled")}><div className="avatar">{e.name.charAt(0)}</div>
-            <div className="meta"><div className="nm">{e.name} {e.role === "Supervisor" && <span className="roletag sup">{e.branchId ? "Supervisor · " + bn(e.branchId) : "Supervisor"}</span>}</div><div className="mt2">{e.role} · {e.branchId ? bn(e.branchId) : "All branches"} · {(e.rights || []).length} rights</div></div>
+            <div className="meta"><div className="nm">{e.name} {e.role === "Supervisor" && <span className="roletag sup">{e.branchId ? "Supervisor · " + bn(e.branchId) : "Supervisor"}</span>}</div><div className="mt2">{e.role} · {e.branchId ? bn(e.branchId) : "All branches"} · {isSupervisorRole(e) ? SUPERVISOR_RIGHTS.filter(({ id }) => supervisorAppRights(e.rights).includes(id)).length : rightsList(e.rights).length} rights</div></div>
             <span className="pill plain" title="Branch is fixed once a user is created" style={{ fontSize: 11 }}><Building2 style={{ width: 12, height: 12, verticalAlign: "-2px", marginRight: 4 }} />{e.branchId ? bn(e.branchId) : "All branches"}</span>
             <button className="btn xs btn-ghost" onClick={() => setEditRights(editRights === e.id ? null : e.id)}><ShieldCheck /> Rights</button>
             <button className="btn xs btn-ghost" onClick={() => openCred(credEdit === e.id ? null : e.id)}><Lock /> {e.role === "Cashier" ? "PIN" : "Password"}</button>
@@ -22622,8 +22664,17 @@ function UsersTab({ data, update, isAdmin }) {
           {editRights === e.id && (
             <div className="addpanel fade" style={{ marginTop: 8 }}>
               <div className="label" style={{ marginBottom: 8 }}>Access rights for {e.name}</div>
-              <RightsGrid selected={e.rights || []} canUseTakeaway={isAdmin && e.role === "Cashier" && e.branchId === "b_cpt"}
-                onToggle={(r) => r === "cape_town_takeaway" ? toggleTakeawayRight(e) : toggleRight(e.id, r)} />
+              {isSupervisorRole(e) && isAdmin && <button type="button" className="btn xs" style={{ marginBottom: 8 }} disabled={userBusy}
+                onClick={() => saveSupervisorRights(e, SUPERVISOR_RIGHTS.map(({ id }) => id))}>Enable all Supervisor app rights</button>}
+              <RightsGrid selected={e.rights || []} supervisor={isSupervisorRole(e)} disabled={isSupervisorRole(e) && (!isAdmin || userBusy)} canUseTakeaway={isAdmin && e.role === "Cashier" && e.branchId === "b_cpt"}
+                onToggle={(r) => {
+                  if (isSupervisorRole(e)) {
+                    const current = supervisorAppRights(e.rights);
+                    return saveSupervisorRights(e, current.includes(r) ? current.filter((right) => right !== r) : [...current, r]);
+                  }
+                  return r === "cape_town_takeaway" ? toggleTakeawayRight(e) : toggleRight(e.id, r);
+                }} />
+              {isSupervisorRole(e) && supervisorRightsError && <div className="alert" role="alert">{supervisorRightsError}</div>}
             </div>
           )}
         </div>))}</div>
@@ -23384,7 +23435,7 @@ function GlovoOrdersTab({ data, update }) {
   );
 }
 
-function MpesaTransactionsTab({ data, branch, onNavigate, onClearInvoice, allowAllBranches = false, canClassifyFunding = false, canWhitelistCrossBranch = false, canFundWallet = false }) {
+function MpesaTransactionsTab({ data, branch, onNavigate, onClearInvoice, settlement = false, allowAllBranches = false, canClassifyFunding = false, canWhitelistCrossBranch = false, canFundWallet = false }) {
   const pageSize = 50;
   const timeZone = normalizeBusinessTimeZone(data?.settings?.timeZone);
   const [branchScope, setBranchScope] = useState(() => branch?.id || data?.branches?.[0]?.id || "");
@@ -23669,7 +23720,7 @@ function MpesaTransactionsTab({ data, branch, onNavigate, onClearInvoice, allowA
   };
   return (
     <div className="mpesa-ledger-page">
-      <PageHead title={onClearInvoice ? "M-Pesa settlement" : "M-Pesa Transactions"} sub={`Verified Kopo Kopo payments - ${selectedBranchName}`}
+      <PageHead title={settlement ? "M-Pesa settlement" : "M-Pesa Transactions"} sub={`Verified Kopo Kopo payments - ${selectedBranchName}`}
         right={<div className="mpesa-page-actions">{onClearInvoice && <button type="button" className="btn sm btn-primary" onClick={onClearInvoice}><Receipt /> Clear invoice</button>}<span className="mpesa-live">Live</span><button type="button" aria-pressed={businessDayFilterActive} className={businessDayFilterActive ? "btn sm btn-primary" : "btn sm"} onClick={applyBusinessDayFilter}><Clock3 /> Business day</button><button type="button" aria-pressed={todayFilterActive} className={todayFilterActive ? "btn sm btn-primary" : "btn sm"} onClick={applyTodayFilter}><CalendarDays /> Today</button><button type="button" className="btn sm" disabled={ledger.loading || ledger.refreshing} onClick={() => setRefreshNonce((value) => value + 1)}><RefreshCw className={ledger.refreshing ? "spin" : ""} /> Refresh</button></div>} />
       <WorkspaceQuickNav label="Finance" onNavigate={onNavigate} items={[
         { id: "invoices", label: "Clear invoice", icon: FileText },
@@ -23683,7 +23734,7 @@ function MpesaTransactionsTab({ data, branch, onNavigate, onClearInvoice, allowA
 
       <div className="mpesa-ledger-toolbar">
         <label className="mpesa-ledger-search"><span>Payer, phone, code or receipt</span><Search /><input className="input" value={search} onChange={(event) => updateSearch(event.target.value)} placeholder="Name, phone ending, code or receipt" maxLength={80} /></label>
-        {!onClearInvoice && <label className="mpesa-branch-filter"><span>Branch</span><select className="select" value={selectedBranchId} disabled={!allowAllBranches} onChange={(event) => { setBranchScope(event.target.value); setOffset(0); }}>
+        {!settlement && <label className="mpesa-branch-filter"><span>Branch</span><select className="select" value={selectedBranchId} disabled={!allowAllBranches} onChange={(event) => { setBranchScope(event.target.value); setOffset(0); }}>
           {(data?.branches || []).filter((item) => allowAllBranches || item.id === branch?.id).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
         </select></label>}
         <label className="mpesa-status-filter"><span>Status</span><select className="select" value={status} onChange={(event) => updateStatus(event.target.value)}><option value="all">All</option><option value="received">Received</option><option value="available">Available</option><option value="partial">Partly used</option><option value="allocated">Used</option><option value="funding">Stock funding</option><option value="reversed">Reversed</option></select></label>

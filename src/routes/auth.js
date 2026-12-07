@@ -1217,6 +1217,36 @@ router.get("/users", requireAdminOrSupervisor, async (_req, res) => {
   }
 });
 
+router.post("/users/:id/supervisor-rights", requireOwnerOrAdmin, async (req, res) => {
+  const allowed = new Set(["supervisor_invoices", "supervisor_audit", "supervisor_stock", "supervisor_externalLoans", "supervisor_mpesa", "supervisor_close"]);
+  const selected = req.body?.rights;
+  if (!Array.isArray(selected) || selected.some((right) => !allowed.has(right))) {
+    return res.status(400).json({ error: "invalid_supervisor_rights" });
+  }
+  try {
+    await ensureAuthSchema();
+    const existing = await q("SELECT id, kind, rights FROM credentials WHERE id = $1", [req.params.id]);
+    const row = existing.rows[0];
+    if (!row || row.kind !== "user" || String(publicAccount(row).role).trim().toLowerCase() !== "supervisor") {
+      return res.status(404).json({ error: "supervisor_account_required" });
+    }
+    const account = publicAccount(row);
+    const prior = Array.isArray(account.rights) ? account.rights : [];
+    const rights = { ...row.rights, role: account.role, rights: [...new Set([
+      ...prior.filter((right) => right !== "supervisor_app_rights" && !allowed.has(right)),
+      "supervisor_app_rights",
+      ...selected,
+    ])] };
+    await q("UPDATE credentials SET rights = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2", [rights, row.id]);
+    const result = await q("SELECT id, kind, name, email, phone, branch_id, rights, status FROM credentials WHERE id = $1", [row.id]);
+    const user = await persistUserRecord(result.rows[0]);
+    return res.json({ ok: true, user });
+  } catch (error) {
+    console.error("Supervisor rights update failed:", error);
+    return res.status(500).json({ error: "supervisor_rights_update_failed" });
+  }
+});
+
 router.post("/users", requireAdminOrSupervisor, async (req, res) => {
   await ensureAuthSchema();
   const { id, name, role, email, phone, password, pin, branchId, rights = [] } = req.body || {};
