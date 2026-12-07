@@ -9744,6 +9744,7 @@ function AdminLogin({ onBack, onSignedIn, supervisor = false }) {
         identifier: raw,
         password: pw,
         code: code.trim() || undefined,
+        workspace: supervisor ? "supervisor" : "admin",
         deviceName: supervisor ? "Cape Town Supervisor" : "VISIONPOS Admin"
       });
       if (cloud?.emailVerificationRequired) {
@@ -9775,6 +9776,10 @@ function AdminLogin({ onBack, onSignedIn, supervisor = false }) {
       }
     } catch (error) {
       const message = String(error?.message || "login_failed");
+      if (message === "supervisor_workspace_required") {
+        window.location.replace("/cape-town-supervisor/");
+        return;
+      }
       setErr(message === "invalid_code" ? "That verification code is incorrect." :
         message === "code_not_found_or_expired" ? "That verification code expired. Sign in again to get a new code." :
         message === "too_many_attempts" ? "Too many incorrect code attempts. Sign in again to get a new code." :

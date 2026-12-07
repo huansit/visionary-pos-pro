@@ -1786,6 +1786,7 @@ router.post("/cape-town-cashier/login", async (req, res, next) => {
 
 router.post("/login", async (req, res) => {
   const { identifier, password, pin, branchId } = req.body || {};
+  const adminWorkspace = req.body?.workspace === "admin" || req.body?.deviceName === "VISIONPOS Admin";
   const loginCode = String(req.body?.code || req.body?.otpCode || "").trim();
   try {
     await ensureAuthSchema();
@@ -1857,6 +1858,10 @@ router.post("/login", async (req, res) => {
       const rowPhone = String(row.phone || "").trim();
       if (rowEmail !== normalized && rowPhone !== String(identifier).trim()) continue;
       if (await bcrypt.compare(password, row.password_hash)) {
+        const account = publicAccount(row);
+        if (adminWorkspace && String(account.role).trim().toLowerCase() === "supervisor") {
+          return res.status(403).json({ error: "supervisor_workspace_required" });
+        }
         const rowBranchId = row.branch_id ?? row.branchId ?? null;
         if (managementTerminal && rowBranchId && rowBranchId !== managementTerminal.branchId) {
           await audit("login_failed", req, row.id, { mode: "password", reason: "terminal_branch_mismatch", terminalId: managementTerminal.deviceId, branchId: managementTerminal.branchId });
@@ -1920,7 +1925,6 @@ router.post("/login", async (req, res) => {
           }
           await verifyAuthCode({ channel: "email", target, code: loginCode, purpose: "admin_login", consume: true });
         }
-        const account = publicAccount(row);
         const session = await issueSession(req, account, managementTerminal);
         return res.json({ ok: true, account, sessionToken: session.token, sessionId: session.id, expiresInDays: session.expiresInDays });
       }
