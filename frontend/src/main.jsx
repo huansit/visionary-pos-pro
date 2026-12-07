@@ -84,7 +84,7 @@ createRoot(document.getElementById("root")).render(
   <React.StrictMode>
     <VisionPOSErrorBoundary>
       <VisionPOS capeTownCashier={!isSupervisorApp && (isCapeTownApp || isLegacyCapeTown)} supervisor={isSupervisorApp} />
-      {!isSupervisorApp && !isLegacyCapeTown && <PwaInstallPrompt capeTownCashier={isCapeTownApp} />}
+      {(isSupervisorApp || !isLegacyCapeTown) && <PwaInstallPrompt capeTownCashier={isCapeTownApp} supervisor={isSupervisorApp} />}
     </VisionPOSErrorBoundary>
   </React.StrictMode>
 );

@@ -17,10 +17,10 @@ function recentlyDismissed(key) {
   }
 }
 
-export default function PwaInstallPrompt({ capeTownCashier = false }) {
-  const appName = capeTownCashier ? "Cape Town Cashier" : "VisionPOS";
-  const icon = capeTownCashier ? "/icons/cape-town-cashier-192.png" : "/icons/visionpos-192.png";
-  const dismissKey = capeTownCashier ? DISMISS_KEY + ":cape-town" : DISMISS_KEY;
+export default function PwaInstallPrompt({ capeTownCashier = false, supervisor = false }) {
+  const appName = supervisor ? "Cape Town Supervisor" : capeTownCashier ? "Cape Town Cashier" : "VisionPOS";
+  const icon = supervisor || capeTownCashier ? "/icons/cape-town-cashier-192.png" : "/icons/visionpos-192.png";
+  const dismissKey = supervisor ? DISMISS_KEY + ":supervisor" : capeTownCashier ? DISMISS_KEY + ":cape-town" : DISMISS_KEY;
   const [installEvent, setInstallEvent] = useState(null);
   const [show, setShow] = useState(false);
   const [installHelp, setInstallHelp] = useState("");
@@ -28,22 +28,25 @@ export default function PwaInstallPrompt({ capeTownCashier = false }) {
   useEffect(() => {
     if (isInstalled() || recentlyDismissed(dismissKey)) return undefined;
 
-    const isIos = /iphone|ipad|ipod/i.test(window.navigator.userAgent || "");
-    const isAndroidCashier = capeTownCashier && /android/i.test(window.navigator.userAgent || "");
+    const { userAgent, platform, maxTouchPoints } = window.navigator;
+    const isIos = /iphone|ipad|ipod/i.test(userAgent || "") || (platform === "MacIntel" && maxTouchPoints > 1);
+    const isAndroidCapeTown = (capeTownCashier || supervisor) && /android/i.test(userAgent || "");
     const onInstallReady = (event) => {
       event.preventDefault();
       setInstallEvent(event);
       setShow(true);
     };
     const onInstalled = () => {
+      window.clearTimeout(helpTimer);
       setInstallEvent(null);
       setShow(false);
     };
 
     window.addEventListener("beforeinstallprompt", onInstallReady);
     window.addEventListener("appinstalled", onInstalled);
-    const helpTimer = isIos || isAndroidCashier
+    const helpTimer = isIos || isAndroidCapeTown
       ? window.setTimeout(() => {
+          if (isInstalled()) return;
           setInstallHelp(isIos ? "ios" : "android");
           setShow(true);
         }, 1200)
@@ -54,7 +57,7 @@ export default function PwaInstallPrompt({ capeTownCashier = false }) {
       window.removeEventListener("appinstalled", onInstalled);
       if (helpTimer) window.clearTimeout(helpTimer);
     };
-  }, [capeTownCashier, dismissKey]);
+  }, [capeTownCashier, supervisor, dismissKey]);
 
   const dismiss = () => {
     try {
