@@ -6327,6 +6327,12 @@ body{overscroll-behavior:none}
 .mpesa-settlement-receipt strong{display:block;font-size:12.5px;line-height:1.2}.mpesa-settlement-receipt small{display:block;margin-top:3px;color:var(--muted-2);font-size:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .mpesa-settlement-receipt .receipt-amount{display:grid;justify-items:end;gap:4px;font-family:var(--font-mono);font-size:12px;font-weight:850;text-align:right}.mpesa-settlement-receipt.is-available .receipt-amount>span:first-child{color:var(--ok)}.mpesa-settlement-receipt.is-partial .receipt-amount>span:first-child{color:var(--warn)}.mpesa-settlement-receipt.is-used .receipt-amount>span:first-child{color:var(--danger)}
 .mpesa-settlement-code{min-width:58px;min-height:34px;padding:5px 8px;border:1px solid color-mix(in srgb,var(--accent) 35%,var(--border-soft));border-radius:7px;background:rgba(14,165,181,.08);color:var(--accent);font:850 13px var(--font-mono);letter-spacing:.06em;cursor:pointer;touch-action:manipulation}
+.invoice-workspace-view>.mpesa-receipt-strip{position:static;min-width:0;margin-bottom:8px;padding:8px}
+.invoice-workspace-view>.mpesa-receipt-strip .mpesa-settlement-receipts{grid-auto-flow:column;grid-template-columns:none;grid-auto-columns:clamp(172px,58vw,235px);max-height:none;overflow-x:auto;overflow-y:hidden;scroll-snap-type:x proximity;overscroll-behavior-x:contain}
+.invoice-workspace-view>.mpesa-receipt-strip .mpesa-settlement-receipts:empty{display:none}
+.mpesa-receipt-strip .mpesa-settlement-receipt{scroll-snap-align:start;min-height:56px;padding:5px 7px}
+.mpesa-receipt-strip .mpesa-settlement-receipt strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mpesa-receipt-strip .mpesa-settlement-code{min-height:44px;min-width:54px}
 .mpesa-settlement-code:hover,.mpesa-settlement-code:focus-visible{border-color:var(--accent);background:rgba(14,165,181,.16);outline:none}
 .mpesa-settlement-used{display:inline-flex;align-items:center;justify-content:center;min-width:58px;min-height:34px;padding:5px 8px;border:1px solid var(--border-soft);border-radius:7px;background:var(--surface);color:var(--muted-2);font:800 10px var(--font);letter-spacing:.03em;text-transform:uppercase}
 @media(max-width:1040px){.invoice-settlement-layout{grid-template-columns:1fr}.mpesa-settlement-rail{position:static;order:-1}.mpesa-settlement-receipts{max-height:none}}
@@ -11520,15 +11526,13 @@ function CloudDataRecovery({ title, message, loading = false, complete = false, 
 }
 
 /* ---- Invoices & Clearing (admin/supervisor only) ---- */
-function MpesaSettlementRail({ branch, timeZone, businessDayStart, readyCode, onUseCode }) {
+function MpesaSettlementRail({ branch, timeZone, from, to, periodStart, periodEnd, periodLabel, horizontal, readyCode, onUseCode }) {
   const [state, setState] = useState({ loading: true, error: "", transactions: [] });
   const [refreshNonce, setRefreshNonce] = useState(0);
   useEffect(() => {
     let active = true;
-    // Keep every verified receipt from the current POS business day visible:
-    // available funds can be used, while partial and used funds remain a
-    // concise reconciliation trail beside the invoices.
-    listKopokopoTransactions({ branchId: branch.id, status: "received", from: businessDayStart, sort: "desc", limit: 100, offset: 0 })
+    const branchPeriods = periodStart && periodEnd ? { [branch.id]: { from: periodStart, to: periodEnd } } : null;
+    listKopokopoTransactions({ branchId: branch.id, status: "received", from, to, branchPeriods, sort: "desc", limit: 100, offset: 0 })
       .then((result) => {
         if (!active) return;
         setState({ loading: false, error: "", transactions: Array.isArray(result.transactions) ? result.transactions : [] });
@@ -11537,7 +11541,7 @@ function MpesaSettlementRail({ branch, timeZone, businessDayStart, readyCode, on
         if (active) setState({ loading: false, error: "M-Pesa receipts could not be loaded.", transactions: [] });
       });
     return () => { active = false; };
-  }, [branch.id, businessDayStart, refreshNonce]);
+  }, [branch.id, from, to, periodStart, periodEnd, refreshNonce]);
   useEffect(() => {
     const refresh = () => setRefreshNonce((value) => value + 1);
     const onRealtime = (event) => {
@@ -11556,15 +11560,15 @@ function MpesaSettlementRail({ branch, timeZone, businessDayStart, readyCode, on
     onUseCode(code);
     try { await navigator.clipboard?.writeText(code); } catch (_) {}
   };
-  return <aside className="mpesa-settlement-rail" aria-label="Current business day M-Pesa receipts">
+  return <aside className={"mpesa-settlement-rail" + (horizontal ? " mpesa-receipt-strip" : "")} aria-label="M-Pesa receipts">
     <div className="mpesa-settlement-rail-head">
-      <div><b><Smartphone /> M-Pesa receipts</b><span>Current business day</span></div>
+      <div><b><Smartphone /> M-Pesa receipts</b><span>{periodLabel}</span></div>
       <button type="button" className="iconbtn" onClick={() => setRefreshNonce((value) => value + 1)} aria-label="Refresh M-Pesa receipts" title="Refresh"><RefreshCw /></button>
     </div>
-    {readyCode ? <div className="notice compact-notice"><Check /> <b>{readyCode}</b> copied — open an invoice to settle it.</div> : null}
+    {readyCode ? <div className="notice compact-notice" role="status"><Check /> <b>{readyCode}</b> ready to use. Open an invoice to settle it.</div> : null}
     {state.loading ? <div className="mpesa-settlement-empty">Loading verified receipts…</div> : null}
     {!state.loading && state.error ? <div className="mpesa-settlement-empty">{state.error}</div> : null}
-    {!state.loading && !state.error && state.transactions.length === 0 ? <div className="mpesa-settlement-empty">No verified M-Pesa receipts in this business day.</div> : null}
+    {!state.loading && !state.error && state.transactions.length === 0 ? <div className="mpesa-settlement-empty">No verified M-Pesa receipts for this period.</div> : null}
     <div className="mpesa-settlement-receipts">
       {state.transactions.map((transaction) => {
         const code = normalizeMpesaCodeLast4(transaction.referenceLast4 || transaction.referenceMasked || "");
@@ -12007,10 +12011,21 @@ function InvoicesTab({ data, update, branch, user, initialCashier = "all", initi
   };
   const compactSupervisorInvoices = focusedView === "invoices";
   const mobileFilterCount = compactSupervisorInvoices ? activeInvoiceFilterCount : secondaryInvoiceFilterCount;
-  const receiptRail = <MpesaSettlementRail
+  const receiptPeriod = selectedBranchPeriods?.[branch.id];
+  useEffect(() => {
+    setReadyMpesaCode("");
+  }, [branch.id, mpesaFrom, mpesaTo, receiptPeriod?.from, receiptPeriod?.to]);
+  const receiptRail = branch.active === false ? null : <MpesaSettlementRail
+    key={JSON.stringify([branch.id, mpesaFrom, mpesaTo, receiptPeriod?.from, receiptPeriod?.to])}
     branch={branch}
     timeZone={timeZone}
-    businessDayStart={branchSinceEndDay > 0 ? new Date(branchSinceEndDay + 1).toISOString() : currentBusinessDayStart}
+    from={mpesaFrom}
+    to={mpesaTo}
+    periodStart={receiptPeriod?.from}
+    periodEnd={receiptPeriod?.to}
+    periodLabel={selectedBusinessDay ? "Business day " + selectedBusinessDay.businessDate
+      : hasCustomDateRange ? "Selected dates" : allInvoicePeriods ? "All dates" : "Current business day"}
+    horizontal={mobileInvoiceLayout}
     readyCode={readyMpesaCode}
     onUseCode={setReadyMpesaCode}
   />;
@@ -12064,6 +12079,7 @@ function InvoicesTab({ data, update, branch, user, initialCashier = "all", initi
       </div>}
 
       {workspaceView === "invoices" && <div className="invoice-workspace-view">
+        {mobileInvoiceLayout && receiptRail}
         <div className="invoice-compact-summary">
           <div><b>{filtered.length}</b><span>invoices shown</span></div>
           <div><b className={filteredBalanceDue > 0 ? "danger" : ""}>{fmt(filteredBalanceDue, cur)}</b><span>balance due</span></div>
@@ -12167,12 +12183,7 @@ function InvoicesTab({ data, update, branch, user, initialCashier = "all", initi
             {hasMoreInvoices ? <button type="button" className="btn btn-ghost invoice-load-more" onClick={() => setVisibleInvoiceCount((count) => count + 40)}>Show 40 more invoices ({filtered.length - visibleInvoices.length} remaining)</button> : null}</>
           )}
         </div>
-        {branch.active !== false && (compactSupervisorInvoices && mobileInvoiceLayout
-          ? <details className="supervisor-invoice-receipts">
-              <summary><Smartphone aria-hidden="true" /> M-Pesa receipts <ChevronDown aria-hidden="true" /></summary>
-              {receiptRail}
-            </details>
-          : receiptRail)}
+        {!mobileInvoiceLayout && receiptRail}
         </div>
       </div>}
 

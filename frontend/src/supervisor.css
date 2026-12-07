@@ -146,34 +146,4 @@
   .supervisor-workspace .supervisor-invoices .invoice-results-scroll {
     min-width: 0;
   }
-  .supervisor-invoice-receipts {
-    grid-row: 1;
-    min-width: 0;
-  }
-  .supervisor-invoice-receipts summary {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-height: 44px;
-    padding: 6px 10px;
-    border: 1px solid var(--border-soft);
-    border-radius: 8px;
-    background: var(--surface);
-    font-weight: 700;
-    cursor: pointer;
-    list-style: none;
-  }
-  .supervisor-invoice-receipts summary::-webkit-details-marker {
-    display: none;
-  }
-  .supervisor-invoice-receipts summary svg {
-    width: 16px;
-    height: 16px;
-  }
-  .supervisor-invoice-receipts summary svg:last-child {
-    margin-inline-start: auto;
-  }
-  .supervisor-invoice-receipts[open] summary svg:last-child {
-    transform: rotate(180deg);
-  }
 }
