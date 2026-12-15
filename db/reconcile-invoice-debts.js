@@ -1,6 +1,7 @@
 import { isMySql, pool, serverNow } from "../src/db.js";
 import { createHash } from "node:crypto";
 import { applyApprovedInvoiceLineVoids } from "../frontend/src/admin/invoiceLineVoidReconciliation.js";
+import { invoiceVoidStateFromData } from "../frontend/src/admin/invoiceVoidState.js";
 
 // An operator-only repair for settlements completed in an older Windows build
 // before payment events were sent to the shared ledger.  It never guesses: each
@@ -141,6 +142,27 @@ function statementInvoiceTotal(invoice, ledgerRows) {
   return adjusted.totalCents;
 }
 
+function checkStatementInvoice(invoice, receipt, ledgerRows, cutoff) {
+  const payload = rowPayload(invoice);
+  const fail = (reason) => { throw new Error(`${receipt}: ${reason}; no change was made`); };
+  if (payload.archived) fail("invoice is archived");
+  if (/write.?off/i.test(text(payload.status)) || ledgerRows.some(({ type }) => type === "invoiceWriteOff")) {
+    fail("invoice has a write-off");
+  }
+  if (ledgerRows.some(({ type }) => type === "paymentRelease")) fail("invoice has a payment release requiring reconciliation");
+  const records = (kind) => ledgerRows.filter(({ type }) => type === kind)
+    .map((row) => ({ ...rowPayload(row), id: row.id }));
+  const { status } = invoiceVoidStateFromData({
+    invoiceVoidRequests: records("invoiceVoidRequest"),
+    invoiceVoidDecisions: records("invoiceVoidDecision"),
+  }, { ...payload, id: invoice.id });
+  if (status === "approved") fail("invoice was voided");
+  if (status === "pending") fail("invoice has a pending void request");
+  const issuedAt = Number(payload.ts);
+  if (!Number.isFinite(issuedAt) || issuedAt <= 0) fail("invoice issue time is missing");
+  if (issuedAt >= cutoff) fail("invoice was issued at or after the cutoff");
+}
+
 async function insertEvent(client, event, timestamp) {
   if (isMySql) {
     await client.query(
@@ -230,17 +252,13 @@ async function main() {
       const invoice = await invoiceByReceipt(client, branchId, request.receipt);
       const payload = rowPayload(invoice);
       const ledgerRows = await ledgerRowsForInvoice(client, invoice.id, statement);
+      if (statement) checkStatementInvoice(invoice, request.receipt, ledgerRows, cutoff);
       const totalCents = statement ? statementInvoiceTotal(invoice, ledgerRows) : Math.max(0, Number(payload.totalCents) || 0);
       const paidCents = Math.min(totalCents, statement ? statementPaidCents(invoice, ledgerRows) : effectivePaidCents(invoice, ledgerRows));
       const outstandingCents = Math.max(0, totalCents - paidCents);
       const expectedCents = statement ? request.expectedCents : request.cents;
       if (outstandingCents !== expectedCents) {
         throw new Error(`${request.receipt} has ${outstandingCents / 100} outstanding, not ${expectedCents / 100} (live total ${totalCents / 100}, paid ${paidCents / 100}); no change was made`);
-      }
-      if (statement && (payload.archived || /void|cancel|write.?off/i.test(text(payload.status))
-        || !(Number(payload.ts) > 0 && Number(payload.ts) < cutoff)
-        || ledgerRows.some(({ type }) => ["paymentRelease", "invoiceVoidRequest", "invoiceVoidDecision", "invoiceWriteOff"].includes(type)))) {
-        throw new Error(`${request.receipt} has a void, write-off, release, missing time, or falls outside the cutoff; no change was made`);
       }
       if (!payload.carriedOver && !["debt", "open", "pending", "partial", "partially_paid", "overdue", ""].includes(text(payload.status).toLowerCase())) {
         throw new Error(`${request.receipt} is not an open debt invoice; no change was made`);
