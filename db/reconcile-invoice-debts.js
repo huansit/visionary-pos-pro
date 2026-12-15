@@ -168,7 +168,7 @@ async function insertEvent(client, event, timestamp) {
     await client.query(
       `INSERT IGNORE INTO events (id, type, branch_id, device_id, client_ts, server_ts, payload)
        VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-      [event.id, event.type, event.branchId, "historical-reconciliation", event.clientTs, timestamp, event.payload],
+      [event.id, event.type, event.branchId, null, event.clientTs, timestamp, event.payload],
     );
     return;
   }
@@ -176,7 +176,7 @@ async function insertEvent(client, event, timestamp) {
     `INSERT INTO events (id, type, branch_id, device_id, client_ts, server_ts, payload)
      VALUES ($1,$2,$3,$4,$5,$6,$7)
      ON CONFLICT (id) DO NOTHING`,
-    [event.id, event.type, event.branchId, "historical-reconciliation", event.clientTs, timestamp, event.payload],
+    [event.id, event.type, event.branchId, null, event.clientTs, timestamp, event.payload],
   );
 }
 
