@@ -47,8 +47,8 @@
         "express": "^4.19.2",
         "helmet": "^8.0.0",
         "morgan": "^1.12.0",
-        "mysql2": "3.26.1",
-        "nodemailer": "10.6.3",
+        "mysql2": "3.26.7",
+        "nodemailer": "10.6.7",
         "pg": "^8.12.0",
         "pg-mem": "^3.0.5",
         "supertest": "^7.0.0"
