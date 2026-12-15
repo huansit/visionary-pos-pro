@@ -1,5 +1,6 @@
 import { isMySql, pool, serverNow } from "../src/db.js";
 import { createHash } from "node:crypto";
+import { applyApprovedInvoiceLineVoids } from "../frontend/src/admin/invoiceLineVoidReconciliation.js";
 
 // An operator-only repair for settlements completed in an older Windows build
 // before payment events were sent to the shared ledger.  It never guesses: each
@@ -122,6 +123,24 @@ function statementPaidCents(invoice, ledgerRows) {
   return Math.max(recorded, captured);
 }
 
+function statementInvoiceTotal(invoice, ledgerRows) {
+  const payload = rowPayload(invoice);
+  const requests = ledgerRows.filter(({ type }) => type === "invoiceLineVoidRequest")
+    .map((row) => ({ ...rowPayload(row), id: row.id }));
+  const decisions = ledgerRows.filter(({ type }) => type === "invoiceLineVoidDecision").map(rowPayload);
+  const resolvedRequests = new Set(decisions
+    .filter(({ decision }) => ["approved", "rejected"].includes(text(decision).toLowerCase()))
+    .map(({ requestId }) => text(requestId)));
+  if (requests.some(({ id }) => !resolvedRequests.has(text(id)))) {
+    throw new Error(`${payload.number || payload.receiptNo || invoice.id} has a pending item void; no change was made`);
+  }
+  const [adjusted] = applyApprovedInvoiceLineVoids({
+    invoiceLineVoidRequests: requests,
+    invoiceLineVoidDecisions: decisions,
+  }, [{ ...payload, id: invoice.id, totalCents: ledgerCents(payload, ["totalCents"], ["total"]) }]);
+  return adjusted.totalCents;
+}
+
 async function insertEvent(client, event, timestamp) {
   if (isMySql) {
     await client.query(
@@ -210,8 +229,8 @@ async function main() {
     for (const request of requested) {
       const invoice = await invoiceByReceipt(client, branchId, request.receipt);
       const payload = rowPayload(invoice);
-      const totalCents = statement ? ledgerCents(payload, ["totalCents"], ["total"]) : Math.max(0, Number(payload.totalCents) || 0);
       const ledgerRows = await ledgerRowsForInvoice(client, invoice.id, statement);
+      const totalCents = statement ? statementInvoiceTotal(invoice, ledgerRows) : Math.max(0, Number(payload.totalCents) || 0);
       const paidCents = Math.min(totalCents, statement ? statementPaidCents(invoice, ledgerRows) : effectivePaidCents(invoice, ledgerRows));
       const outstandingCents = Math.max(0, totalCents - paidCents);
       const expectedCents = statement ? request.expectedCents : request.cents;
@@ -220,7 +239,7 @@ async function main() {
       }
       if (statement && (payload.archived || /void|cancel|write.?off/i.test(text(payload.status))
         || !(Number(payload.ts) > 0 && Number(payload.ts) < cutoff)
-        || ledgerRows.some(({ type }) => type !== "payment" && type !== "invoiceSettlement"))) {
+        || ledgerRows.some(({ type }) => ["paymentRelease", "invoiceVoidRequest", "invoiceVoidDecision", "invoiceWriteOff"].includes(type)))) {
         throw new Error(`${request.receipt} has a void, write-off, release, missing time, or falls outside the cutoff; no change was made`);
       }
       if (!payload.carriedOver && !["debt", "open", "pending", "partial", "partially_paid", "overdue", ""].includes(text(payload.status).toLowerCase())) {
