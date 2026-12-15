@@ -1,4 +1,5 @@
 import { isMySql, pool, serverNow } from "../src/db.js";
+import { createHash } from "node:crypto";
 
 // An operator-only repair for settlements completed in an older Windows build
 // before payment events were sent to the shared ledger.  It never guesses: each
@@ -11,6 +12,7 @@ function usage(message = "") {
   if (message) console.error(`ERROR: ${message}`);
   console.log(`\nUsage (dry run by default):\n  node --env-file=.env db/reconcile-invoice-debts.js --branch b_sip --list\n  node --env-file=.env db/reconcile-invoice-debts.js --branch b_sip --method payroll --invoice RCP-SIP-000545=350 [--invoice RECEIPT=AMOUNT ...] --apply\n  node --env-file=.env db/reconcile-invoice-debts.js --branch b_sip --method m-pesa --mpesa-code ABCD1234 --receipt-total 1830 --invoice RCP-SIP-000545=350 [--invoice RECEIPT=AMOUNT ...] --apply\n\nAmounts are Kenya shillings. --apply is required to write. A historical M-Pesa receipt is stored once and allocated across the listed invoices; its total cannot be less than the allocations.`);
   process.exitCode = message ? 1 : 0;
+  console.log("  node --env-file=.env.live db/reconcile-invoice-debts.js --branch b_cpt --method statement --statement-ref REF --receipt-total TOTAL --before ISO_TIMESTAMP --invoice RECEIPT=ALLOCATED=EXPECTED_BALANCE [...] [--apply]");
 }
 
 function parseArgs(argv) {
@@ -23,6 +25,8 @@ function parseArgs(argv) {
     else if (arg === "--method") result.method = argv[++index];
     else if (arg === "--mpesa-code") result.mpesaCode = argv[++index];
     else if (arg === "--receipt-total") result.receiptTotal = argv[++index];
+    else if (arg === "--statement-ref") result.statementRef = argv[++index];
+    else if (arg === "--before") result.before = argv[++index];
     else if (arg === "--invoice") result.invoices.push(argv[++index]);
     else if (arg === "--help" || arg === "-h") return { help: true };
     else throw new Error(`unknown option ${arg}`);
@@ -73,13 +77,16 @@ async function invoiceByReceipt(client, branchId, receipt) {
   return result.rows[0];
 }
 
-async function ledgerRowsForInvoice(client, invoiceId) {
+async function ledgerRowsForInvoice(client, invoiceId, statement = false) {
+  const types = statement
+    ? "'payment', 'invoiceSettlement', 'paymentRelease', 'invoiceVoidRequest', 'invoiceVoidDecision', 'invoiceLineVoidRequest', 'invoiceLineVoidDecision', 'invoiceWriteOff'"
+    : "'payment', 'invoiceSettlement'";
   const query = isMySql
     ? `SELECT id, type, payload FROM events
-         WHERE type IN ('payment', 'invoiceSettlement')
+         WHERE type IN (${types})
            AND (JSON_UNQUOTE(JSON_EXTRACT(payload, '$.invoiceId')) = $1 OR JSON_UNQUOTE(JSON_EXTRACT(payload, '$.orderId')) = $1)`
     : `SELECT id, type, payload FROM events
-         WHERE type IN ('payment', 'invoiceSettlement')
+         WHERE type IN (${types})
            AND (payload->>'invoiceId' = $1 OR payload->>'orderId' = $1)`;
   return (await client.query(query, [invoiceId])).rows;
 }
@@ -118,12 +125,32 @@ async function main() {
   if (options.help) return usage();
   const branchId = text(options.branchId);
   const method = text(options.method).toLowerCase();
+  const statement = method === "statement";
   if (!branchId) throw new Error("--branch is required");
-  if (!new Set(["payroll", "m-pesa", "cash"]).has(method)) throw new Error("--method must be payroll, m-pesa, or cash");
+  if (!new Set(["payroll", "m-pesa", "cash", "statement"]).has(method)) throw new Error("--method must be payroll, m-pesa, cash, or statement");
   if (!options.list && !options.invoices.length) throw new Error("at least one --invoice is required, or use --list");
   const mpesaCodeLastFour = method === "m-pesa" ? mpesaCodeLast4(options.mpesaCode) : "";
   if (method === "m-pesa" && mpesaCodeLastFour.length !== 4) throw new Error("--mpesa-code is required for a historical M-Pesa receipt");
-  const requested = options.invoices.map(receiptAndCents);
+  const statementRef = text(options.statementRef);
+  const statementTotal = statement ? centsFromShillings(options.receiptTotal) : 0;
+  const cutoff = Date.parse(options.before || "");
+  if (statement && (isMySql || options.list || branchId !== "b_cpt" || !/^[A-Za-z0-9._-]{1,80}$/.test(statementRef)
+    || !statementTotal || !Number.isFinite(cutoff) || !/(?:Z|[+-]\d\d:\d\d)$/.test(options.before))) {
+    throw new Error("Statement mode requires PostgreSQL, Cape Town, --statement-ref, --receipt-total, and --before with an explicit timezone");
+  }
+  const requested = options.invoices.map((input) => {
+    if (!statement) return receiptAndCents(input);
+    const [receipt, allocated, expected, ...extra] = input.split("=");
+    const cents = centsFromShillings(allocated);
+    const expectedCents = centsFromShillings(expected);
+    if (!receipt || !cents || cents > expectedCents || extra.length) {
+      throw new Error("Statement invoices must use RECEIPT=ALLOCATED=EXPECTED_BALANCE");
+    }
+    return { receipt, cents, expectedCents };
+  });
+  const statementBatchId = statement
+    ? "statement:" + createHash("sha256").update(`${branchId}:${statementRef.toLowerCase()}`).digest("hex")
+    : "";
   const receipts = new Set();
   for (const entry of requested) {
     if (receipts.has(entry.receipt)) throw new Error(`receipt ${entry.receipt} was supplied more than once`);
@@ -133,6 +160,12 @@ async function main() {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    if (statement) {
+      await client.query("SET LOCAL lock_timeout = '5s'");
+      await client.query("LOCK TABLE events IN SHARE ROW EXCLUSIVE MODE");
+      const existing = await client.query("SELECT id FROM events WHERE id LIKE $1 LIMIT 1", [`${statementBatchId}:%`]);
+      if (existing.rows.length) throw new Error("This statement reference was already posted");
+    }
     if (options.list) {
       const rows = await invoicesForBranch(client, branchId);
       const outstanding = [];
@@ -159,20 +192,27 @@ async function main() {
       const invoice = await invoiceByReceipt(client, branchId, request.receipt);
       const payload = rowPayload(invoice);
       const totalCents = Math.max(0, Number(payload.totalCents) || 0);
-      const ledgerRows = await ledgerRowsForInvoice(client, invoice.id);
+      const ledgerRows = await ledgerRowsForInvoice(client, invoice.id, statement);
       const paidCents = Math.min(totalCents, effectivePaidCents(invoice, ledgerRows));
       const outstandingCents = Math.max(0, totalCents - paidCents);
-      if (outstandingCents !== request.cents) {
-        throw new Error(`${request.receipt} has ${outstandingCents / 100} outstanding, not ${request.cents / 100}; no change was made`);
+      const expectedCents = statement ? request.expectedCents : request.cents;
+      if (outstandingCents !== expectedCents) {
+        throw new Error(`${request.receipt} has ${outstandingCents / 100} outstanding, not ${expectedCents / 100}; no change was made`);
+      }
+      if (statement && (payload.archived || /void|cancel|write.?off/i.test(text(payload.status))
+        || !(Number(payload.ts) > 0 && Number(payload.ts) < cutoff)
+        || ledgerRows.some(({ type }) => type !== "payment" && type !== "invoiceSettlement"))) {
+        throw new Error(`${request.receipt} has a void, write-off, release, missing time, or falls outside the cutoff; no change was made`);
       }
       if (!payload.carriedOver && !["debt", "open", "pending", "partial", "partially_paid", "overdue", ""].includes(text(payload.status).toLowerCase())) {
         throw new Error(`${request.receipt} is not an open debt invoice; no change was made`);
       }
-      repairs.push({ invoice, payload, ...request, totalCents });
+      repairs.push({ invoice, payload, ...request, totalCents, paidCents });
     }
 
     console.table(repairs.map((repair) => ({ receipt: repair.receipt, invoiceId: repair.invoice.id, amount: repair.cents / 100, method })));
     const allocatedCents = repairs.reduce((sum, repair) => sum + repair.cents, 0);
+    if (statement && allocatedCents !== statementTotal) throw new Error("Allocations must equal the statement total");
     const receiptTotalCents = method === "m-pesa" ? centsFromShillings(options.receiptTotal) : 0;
     if (method === "m-pesa" && receiptTotalCents < allocatedCents) {
       throw new Error(`the M-Pesa receipt total must be at least ${allocatedCents / 100}`);
@@ -189,9 +229,11 @@ async function main() {
 
     let timestamp = serverNow();
     for (const repair of repairs) {
-      const paymentId = `recovery-payment:${repair.invoice.id}`;
-      const settlementId = `recovery-settlement:${repair.invoice.id}`;
-      const recoveryNote = `Recovered historical ${method} clearance for ${repair.receipt}`;
+      const paymentId = statement ? `${statementBatchId}:payment:${repair.invoice.id}` : `recovery-payment:${repair.invoice.id}`;
+      const settlementId = statement ? `${statementBatchId}:settlement:${repair.invoice.id}` : `recovery-settlement:${repair.invoice.id}`;
+      const recoveryNote = statement ? `Bulk Safaricom statement allocation ${statementRef}` : `Recovered historical ${method} clearance for ${repair.receipt}`;
+      const paidAfter = statement ? repair.paidCents + repair.cents : repair.totalCents;
+      const fullyPaid = paidAfter === repair.totalCents;
       const payment = {
         id: paymentId,
         type: "payment",
@@ -202,7 +244,7 @@ async function main() {
           orderId: repair.invoice.id,
           invoiceId: repair.invoice.id,
           branchId,
-          method,
+          method: statement ? "m-pesa" : method,
           amountCents: repair.cents,
           status: "captured",
           recordedBy: "historical-reconciliation",
@@ -210,6 +252,7 @@ async function main() {
           ts: timestamp,
           recoveryReason: recoveryNote,
           receiptNo: repair.receipt,
+          ...(statement ? { statementRef, statementBatchId, statementTotalCents: statementTotal } : {}),
           ...(method === "m-pesa" ? {
             bulkSettlementId: settlementBatchId,
             mpesaReceiptId,
@@ -229,9 +272,9 @@ async function main() {
         payload: {
           invoiceId: repair.invoice.id,
           branchId,
-          paidCents: repair.totalCents,
-          status: "paid",
-          carriedOver: false,
+          paidCents: paidAfter,
+          status: fullyPaid ? "paid" : repair.payload.status || "open",
+          carriedOver: fullyPaid ? false : Boolean(repair.payload.carriedOver),
           lastSettledBy: "historical-reconciliation",
           lastSettledByName: "Historical settlement recovery",
           lastSettledAt: timestamp,
