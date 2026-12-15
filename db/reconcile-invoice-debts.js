@@ -45,6 +45,15 @@ function mpesaCodeLast4(value) {
 }
 function rowPayload(row) { return row?.payload && typeof row.payload === "object" ? row.payload : {}; }
 
+function ledgerCents(payload, centKeys, moneyKeys) {
+  for (const key of [...centKeys, ...moneyKeys]) {
+    if (payload[key] == null || payload[key] === "") continue;
+    const value = Number(payload[key]);
+    if (Number.isFinite(value)) return Math.max(0, Math.round(value * (moneyKeys.includes(key) ? 100 : 1)));
+  }
+  return 0;
+}
+
 function receiptAndCents(input) {
   const equals = text(input).lastIndexOf("=");
   if (equals < 1) throw new Error(`invalid invoice '${input}', expected RECEIPT=AMOUNT`);
@@ -87,7 +96,8 @@ async function ledgerRowsForInvoice(client, invoiceId, statement = false) {
            AND (JSON_UNQUOTE(JSON_EXTRACT(payload, '$.invoiceId')) = $1 OR JSON_UNQUOTE(JSON_EXTRACT(payload, '$.orderId')) = $1)`
     : `SELECT id, type, payload FROM events
          WHERE type IN (${types})
-           AND (payload->>'invoiceId' = $1 OR payload->>'orderId' = $1)`;
+           AND (payload->>'invoiceId' = $1 OR payload->>'orderId' = $1)
+         ORDER BY server_ts, id`;
   return (await client.query(query, [invoiceId])).rows;
 }
 
@@ -101,6 +111,15 @@ function effectivePaidCents(invoice, ledgerRows) {
     .filter((row) => row.type === "invoiceSettlement")
     .reduce((maximum, row) => Math.max(maximum, Math.max(0, Number(rowPayload(row).paidCents) || 0)), 0);
   return Math.max(invoicePaid, payments, settled);
+}
+
+function statementPaidCents(invoice, ledgerRows) {
+  const settlements = ledgerRows.filter(({ type }) => type === "invoiceSettlement");
+  const recorded = ledgerCents(rowPayload(settlements.at(-1) || invoice), ["paidCents"], ["paid"]);
+  const captured = ledgerRows
+    .filter(({ type, payload }) => type === "payment" && text(payload?.status || "captured").toLowerCase() === "captured")
+    .reduce((total, row) => total + ledgerCents(rowPayload(row), ["amountCents", "paidCents"], ["amount", "paid"]), 0);
+  return Math.max(recorded, captured);
 }
 
 async function insertEvent(client, event, timestamp) {
@@ -191,13 +210,13 @@ async function main() {
     for (const request of requested) {
       const invoice = await invoiceByReceipt(client, branchId, request.receipt);
       const payload = rowPayload(invoice);
-      const totalCents = Math.max(0, Number(payload.totalCents) || 0);
+      const totalCents = statement ? ledgerCents(payload, ["totalCents"], ["total"]) : Math.max(0, Number(payload.totalCents) || 0);
       const ledgerRows = await ledgerRowsForInvoice(client, invoice.id, statement);
-      const paidCents = Math.min(totalCents, effectivePaidCents(invoice, ledgerRows));
+      const paidCents = Math.min(totalCents, statement ? statementPaidCents(invoice, ledgerRows) : effectivePaidCents(invoice, ledgerRows));
       const outstandingCents = Math.max(0, totalCents - paidCents);
       const expectedCents = statement ? request.expectedCents : request.cents;
       if (outstandingCents !== expectedCents) {
-        throw new Error(`${request.receipt} has ${outstandingCents / 100} outstanding, not ${expectedCents / 100}; no change was made`);
+        throw new Error(`${request.receipt} has ${outstandingCents / 100} outstanding, not ${expectedCents / 100} (live total ${totalCents / 100}, paid ${paidCents / 100}); no change was made`);
       }
       if (statement && (payload.archived || /void|cancel|write.?off/i.test(text(payload.status))
         || !(Number(payload.ts) > 0 && Number(payload.ts) < cutoff)
