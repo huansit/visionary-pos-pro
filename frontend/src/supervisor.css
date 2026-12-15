@@ -51,6 +51,11 @@
   margin-bottom: .5rem;
   font-size: .85rem;
 }
+.supervisor-sync .supervisor-sync-button {
+  flex-shrink: 0;
+  min-height: 44px;
+  white-space: nowrap;
+}
 .supervisor-nav {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
@@ -115,14 +120,6 @@
   }
   .supervisor-sync .supervisor-sync-status {
     font-size: 12px;
-  }
-  .supervisor-sync .supervisor-sync-button {
-    flex: 0 0 44px;
-    min-height: 44px;
-    padding: 0;
-  }
-  .supervisor-sync-button > span {
-    display: none;
   }
   .supervisor-workspace .supervisor-invoices > .page-h {
     display: none;

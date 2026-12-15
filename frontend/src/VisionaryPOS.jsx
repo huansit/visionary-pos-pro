@@ -11219,9 +11219,9 @@ function SupervisorWorkspace({ data, update, branch, user, onSyncNow, online, sy
         {sections.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
       </select>
       <span className="supervisor-sync-status" role="status">{syncLabel}</span>
-      <button type="button" className="btn sm btn-ghost supervisor-sync-button" aria-label="Sync now" title={syncLabel} disabled={!online || syncing}
+      <button type="button" className="btn sm btn-primary supervisor-sync-button" title={syncLabel} disabled={!online || syncing}
         onClick={() => onSyncNow({ force: true, source: "resume" })}>
-        <RefreshCw aria-hidden="true" /> <span>Sync now</span>
+        <RefreshCw aria-hidden="true" /> <span>{syncing ? "Syncing…" : "Sync now"}</span>
       </button>
     </div>
     <nav className="supervisor-nav" aria-label="Supervisor workspaces">
@@ -11833,6 +11833,34 @@ function InvoicesTab({ data, update, branch, user, initialCashier = "all", initi
     };
   }, [branch.id]);
   const outstanding = activeInvoices.filter((i) => invOutstanding(i) > 0);
+  const exportUnpaidInvoices = () => {
+    const receiptCodesByInvoice = new Map();
+    for (const payment of data.payments || []) {
+      const code = normalizeMpesaCodeLast4(payment.mpesaCodeLast4);
+      const invoiceId = payment.invoiceId || payment.orderId;
+      if (!invoiceId || !code || payment.status !== "captured") continue;
+      const codes = receiptCodesByInvoice.get(invoiceId) || new Set();
+      codes.add(code);
+      receiptCodesByInvoice.set(invoiceId, codes);
+    }
+    const rows = [["Invoice", "Issued (UTC)", "Total (KES)", "Outstanding (KES)", "Recorded M-PESA receipt endings", "Pending void"]];
+    for (const invoice of outstanding) {
+      const issued = new Date(Number(invoice.ts));
+      rows.push([
+        invoice.number || invoice.receiptNo || invoice.id,
+        Number.isFinite(issued.getTime()) ? issued.toISOString() : "",
+        (Number(invoice.totalCents || 0) / 100).toFixed(2),
+        (invOutstanding(invoice) / 100).toFixed(2),
+        [...(receiptCodesByInvoice.get(invoice.id) || [])].join(" "),
+        invoiceVoidState(data, invoice.id).status === "pending" ? "Yes" : "No",
+      ]);
+    }
+    const csv = rows.map((row) => row.map((value) => {
+      const cell = String(value);
+      return csvEscape(/^[\s]*[=+@-]/.test(cell) ? "'" + cell : cell);
+    }).join(",")).join("\r\n");
+    downloadFile("cape-town-unpaid-invoices.csv", csv, "text/csv;charset=utf-8");
+  };
   const debtInvoices = outstanding.filter((i) => invIsDebt(i));
   const overdue = outstanding.filter((i) => invIsOverdue(i));
   const open = outstanding.filter((i) => !invIsDebt(i) && !invIsOverdue(i));
@@ -12115,6 +12143,12 @@ function InvoicesTab({ data, update, branch, user, initialCashier = "all", initi
           title={sinceEndDay.length === 0 ? `There are no new invoices to close for ${branch.name}.` : "Close this branch's current invoice period"}
           onClick={() => setEod({ mode: "live" })}
         ><Check /> {sinceEndDay.length === 0 ? "Nothing to close" : "Close day"}</button> : null} />
+
+      {!focusedView && branch.id === "b_cpt" && workspaceView === "invoices" && (
+        <button type="button" className="btn sm btn-ghost" onClick={exportUnpaidInvoices}>
+          <Download /> Export unpaid invoices
+        </button>
+      )}
 
       {!focusedView && <div className="invoice-workspace-tabs" role="tablist" aria-label="Sales and invoicing sections">
         <button type="button" role="tab" aria-selected={workspaceView === "invoices"} className={workspaceView === "invoices" ? "active" : ""} onClick={() => switchInvoiceWorkspace("invoices")}><Receipt /> Invoices <span>{displayInvoices.length}</span></button>
